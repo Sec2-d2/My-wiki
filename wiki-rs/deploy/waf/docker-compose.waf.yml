@@ -1,0 +1,30 @@
+# Overlay: заменяет обычный nginx на open-source WAF (OWASP ModSecurity v3 + CRS 4.x)
+# Запуск: docker compose -f docker-compose.yml -f deploy/waf/docker-compose.waf.yml up -d --build
+
+services:
+  nginx:
+    image: owasp/modsecurity-crs:4-nginx-alpine
+    environment:
+      WIKI_DOMAIN: ${WIKI_DOMAIN:-wiki.internal.example}
+      BACKEND: http://app:8080
+      PARANOIA: ${WAF_PARANOIA:-1}
+      ANOMALY_INBOUND: ${WAF_ANOMALY_INBOUND:-5}
+      ANOMALY_OUTBOUND: ${WAF_ANOMALY_OUTBOUND:-4}
+      BLOCKING_PARANOIA: ${WAF_BLOCKING_PARANOIA:-1}
+      MODSEC_RULE_ENGINE: ${WAF_RULE_ENGINE:-On}
+      ALLOWED_METHODS: "GET HEAD POST PATCH DELETE OPTIONS"
+      MAX_FILE_SIZE: 10485760
+      MAX_NUM_ARGS: 255
+      LOGLEVEL: warn
+    volumes:
+      - ./deploy/waf/crs-setup.conf.example:/etc/modsecurity.d/owasp-crs/crs-local.conf:ro
+      - ./deploy/nginx/certs:/etc/nginx/certs:ro
+      - waf_logs:/var/log/modsec
+    read_only: false
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    networks:
+      - wiki_edge
+
+volumes:
+  waf_logs:

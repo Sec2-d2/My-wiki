@@ -1,0 +1,143 @@
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-oplot_wiki}
+      POSTGRES_USER: ${POSTGRES_USER:-wiki_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-wiki_app} -d $${POSTGRES_DB:-oplot_wiki}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - wiki_backend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - wiki_backend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-wiki_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-oplot_wiki}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
+      UPLOAD_DIR: /var/lib/oplot/uploads
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
+      MAX_PAGE_BYTES: ${MAX_PAGE_BYTES:-262144}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:?ALLOWED_ORIGIN is required}
+      MFA_MASTER_KEY_HEX: ${MFA_MASTER_KEY_HEX:?MFA_MASTER_KEY_HEX (64 hex chars) is required}
+      SSO_ENABLED: ${SSO_ENABLED:-false}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      TRUST_PROXY_HEADERS: "true"
+      RUST_LOG: ${RUST_LOG:-oplot_wiki=info,tower_http=info}
+    # Exposed only to internal wiki_backend network behind Nginx
+    expose:
+      - "8080"
+    volumes:
+      - uploads_data:/var/lib/oplot/uploads
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - wiki_backend
+      - wiki_edge
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      WIKI_DOMAIN: ${WIKI_DOMAIN:-wiki.internal.example}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/wiki.conf.template:/etc/nginx/templates/wiki.conf.template:ro
+      - ./deploy/nginx/proxy_common.inc:/etc/nginx/conf.d/proxy_common.inc:ro
+      - ./deploy/nginx/certs:/etc/nginx/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+      - /etc/nginx/conf.d:size=4m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - wiki_edge
+
+volumes:
+  pg_data:
+  redis_data:
+  uploads_data:
+
+networks:
+  wiki_edge:
+    driver: bridge
+  wiki_backend:
+    driver: bridge
+    internal: true

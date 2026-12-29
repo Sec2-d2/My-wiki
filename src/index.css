@@ -1,0 +1,509 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: Georgia, "Times New Roman", "Liberation Serif", serif;
+  --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+  }
+}
+
+/* Custom thin scrollbars for dense panels & code viewer */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* ── Oplot Wiki Theme & UI Customization System ─────────────────────────────── */
+
+.oplot-root {
+  --oplot-bg: #f8fafc;
+  --oplot-surface: #ffffff;
+  --oplot-surface-subtle: #f1f5f9;
+  --oplot-border: #e2e8f0;
+  --oplot-text: #0f172a;
+  --oplot-text-muted: #475569;
+  --oplot-accent: #1d4ed8;
+  --oplot-accent-hover: #1e40af;
+  --oplot-accent-soft: #eff6ff;
+  --oplot-accent-border: #bfdbfe;
+  --oplot-accent-text: #1e3a8a;
+  --oplot-article-font: var(--font-sans);
+  --oplot-article-size: 15.5px;
+  --oplot-article-leading: 1.65;
+  --oplot-max-width: 1440px;
+  --oplot-pad-y: 1.5rem;
+  --oplot-gap: 1.25rem;
+
+  background-color: var(--oplot-bg);
+  color: var(--oplot-text);
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+/* Themes */
+.oplot-root[data-theme='light'] {
+  --oplot-bg: #f8fafc;
+  --oplot-surface: #ffffff;
+  --oplot-surface-subtle: #f1f5f9;
+  --oplot-border: #e2e8f0;
+  --oplot-text: #0f172a;
+  --oplot-text-muted: #475569;
+}
+
+.oplot-root[data-theme='sepia'] {
+  --oplot-bg: #f4ecdc;
+  --oplot-surface: #fbf6eb;
+  --oplot-surface-subtle: #ece1cb;
+  --oplot-border: #d9c9a8;
+  --oplot-text: #2c2419;
+  --oplot-text-muted: #665842;
+}
+
+.oplot-root[data-theme='sepia'] header,
+.oplot-root[data-theme='sepia'] header .bg-white,
+.oplot-root[data-theme='sepia'] main .bg-white,
+.oplot-root[data-theme='sepia'] aside.bg-white {
+  background-color: var(--oplot-surface);
+  border-color: var(--oplot-border);
+}
+
+.oplot-root[data-theme='sepia'] main .bg-slate-50,
+.oplot-root[data-theme='sepia'] aside .bg-slate-50,
+.oplot-root[data-theme='sepia'] header .bg-slate-100 {
+  background-color: var(--oplot-surface-subtle);
+  border-color: var(--oplot-border);
+}
+
+.oplot-root[data-theme='sepia'] main .text-slate-900,
+.oplot-root[data-theme='sepia'] header .text-slate-900 {
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='sepia'] main .text-slate-600,
+.oplot-root[data-theme='sepia'] main .text-slate-500,
+.oplot-root[data-theme='sepia'] header .text-slate-600 {
+  color: var(--oplot-text-muted);
+}
+
+.oplot-root[data-theme='dark'] {
+  --oplot-bg: #0b1120;
+  --oplot-surface: #111827;
+  --oplot-surface-subtle: #1e293b;
+  --oplot-border: #273449;
+  --oplot-text: #e2e8f0;
+  --oplot-text-muted: #94a3b8;
+  color-scheme: dark;
+}
+
+.oplot-root[data-theme='dark'] header,
+.oplot-root[data-theme='dark'] header .bg-white,
+.oplot-root[data-theme='dark'] main .bg-white,
+.oplot-root[data-theme='dark'] aside .bg-white,
+.oplot-root[data-theme='dark'] [role='dialog'] > div,
+.oplot-root[data-theme='dark'] [role='dialog'] > form {
+  background-color: var(--oplot-surface);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='dark'] main .bg-slate-50,
+.oplot-root[data-theme='dark'] main .bg-slate-100,
+.oplot-root[data-theme='dark'] aside .bg-slate-50,
+.oplot-root[data-theme='dark'] header .bg-slate-100,
+.oplot-root[data-theme='dark'] input:not([type='checkbox']),
+.oplot-root[data-theme='dark'] textarea,
+.oplot-root[data-theme='dark'] select {
+  background-color: var(--oplot-surface-subtle);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='dark'] .border-slate-300,
+.oplot-root[data-theme='dark'] .border-slate-200,
+.oplot-root[data-theme='dark'] .border-slate-100,
+.oplot-root[data-theme='dark'] .divide-slate-200 > :not(:first-child),
+.oplot-root[data-theme='dark'] .divide-slate-100 > :not(:first-child),
+.oplot-root[data-theme='dark'] .divide-slate-50 > :not(:first-child),
+.oplot-root[data-theme='dark'] tbody > tr,
+.oplot-root[data-theme='dark'] thead {
+  border-color: var(--oplot-border);
+}
+
+.oplot-root[data-theme='dark'] .text-slate-900,
+.oplot-root[data-theme='dark'] .text-slate-800 {
+  color: #f1f5f9;
+}
+
+.oplot-root[data-theme='dark'] .text-slate-700,
+.oplot-root[data-theme='dark'] .text-slate-600 {
+  color: #cbd5e1;
+}
+
+.oplot-root[data-theme='dark'] .text-slate-500,
+.oplot-root[data-theme='dark'] .text-slate-400 {
+  color: #94a3b8;
+}
+
+.oplot-root[data-theme='dark'] .hover\:bg-slate-50:hover,
+.oplot-root[data-theme='dark'] .hover\:bg-slate-100:hover {
+  background-color: #1f2937;
+}
+
+.oplot-root[data-theme='dark'] .bg-blue-50,
+.oplot-root[data-theme='dark'] .bg-blue-50\/60 {
+  background-color: rgba(30, 64, 175, 0.22);
+  border-color: rgba(59, 130, 246, 0.35);
+  color: #dbeafe;
+}
+
+.oplot-root[data-theme='dark'] .bg-amber-50,
+.oplot-root[data-theme='dark'] .bg-amber-50\/70 {
+  background-color: rgba(146, 64, 14, 0.22);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fef3c7;
+}
+
+.oplot-root[data-theme='dark'] .bg-emerald-50 {
+  background-color: rgba(6, 95, 70, 0.22);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #d1fae5;
+}
+
+.oplot-root[data-theme='dark'] .bg-red-50 {
+  background-color: rgba(153, 27, 27, 0.25);
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fee2e2;
+}
+
+.oplot-root[data-theme='dark'] .text-blue-900,
+.oplot-root[data-theme='dark'] .text-blue-800 {
+  color: #bfdbfe;
+}
+
+.oplot-root[data-theme='dark'] .text-amber-900,
+.oplot-root[data-theme='dark'] .text-amber-800 {
+  color: #fde68a;
+}
+
+.oplot-root[data-theme='dark'] .text-emerald-900,
+.oplot-root[data-theme='dark'] .text-emerald-800 {
+  color: #a7f3d0;
+}
+
+.oplot-root[data-theme='dark'] .text-red-900,
+.oplot-root[data-theme='dark'] .text-red-800 {
+  color: #fecaca;
+}
+
+.oplot-root[data-theme='dark'] .thin-scroll::-webkit-scrollbar-thumb {
+  background: #475569;
+}
+
+/* Accents */
+.oplot-root[data-accent='blue'] {
+  --oplot-accent: #1d4ed8;
+  --oplot-accent-hover: #1e40af;
+  --oplot-accent-soft: #eff6ff;
+  --oplot-accent-border: #bfdbfe;
+  --oplot-accent-text: #1e3a8a;
+}
+
+.oplot-root[data-accent='emerald'] {
+  --oplot-accent: #047857;
+  --oplot-accent-hover: #065f46;
+  --oplot-accent-soft: #ecfdf5;
+  --oplot-accent-border: #a7f3d0;
+  --oplot-accent-text: #064e3b;
+}
+
+.oplot-root[data-accent='slate'] {
+  --oplot-accent: #334155;
+  --oplot-accent-hover: #1e293b;
+  --oplot-accent-soft: #f1f5f9;
+  --oplot-accent-border: #cbd5e1;
+  --oplot-accent-text: #0f172a;
+}
+
+.oplot-root[data-accent='rose'] {
+  --oplot-accent: #be123c;
+  --oplot-accent-hover: #9f1239;
+  --oplot-accent-soft: #fff1f2;
+  --oplot-accent-border: #fecdd3;
+  --oplot-accent-text: #881337;
+}
+
+/* Dark theme adjustments for accent soft tints */
+.oplot-root[data-theme='dark'][data-accent='blue'] {
+  --oplot-accent-soft: rgba(30, 64, 175, 0.25);
+  --oplot-accent-border: rgba(59, 130, 246, 0.45);
+  --oplot-accent-text: #dbeafe;
+}
+
+.oplot-root[data-theme='dark'][data-accent='emerald'] {
+  --oplot-accent-soft: rgba(4, 120, 87, 0.25);
+  --oplot-accent-border: rgba(16, 185, 129, 0.45);
+  --oplot-accent-text: #d1fae5;
+}
+
+.oplot-root[data-theme='dark'][data-accent='slate'] {
+  --oplot-accent-soft: rgba(51, 65, 85, 0.45);
+  --oplot-accent-border: rgba(148, 163, 184, 0.4);
+  --oplot-accent-text: #f1f5f9;
+}
+
+.oplot-root[data-theme='dark'][data-accent='rose'] {
+  --oplot-accent-soft: rgba(190, 18, 60, 0.25);
+  --oplot-accent-border: rgba(244, 63, 94, 0.45);
+  --oplot-accent-text: #ffe4e6;
+}
+
+/* Typography & reading preferences */
+.oplot-root[data-font-family='sans'] {
+  --oplot-article-font: var(--font-sans);
+}
+
+.oplot-root[data-font-family='serif'] {
+  --oplot-article-font: var(--font-serif);
+}
+
+.oplot-root[data-font-family='mono'] {
+  --oplot-article-font: var(--font-mono);
+}
+
+.oplot-root[data-font-size='sm'] {
+  --oplot-article-size: 14px;
+  --oplot-article-leading: 1.55;
+}
+
+.oplot-root[data-font-size='md'] {
+  --oplot-article-size: 15.5px;
+  --oplot-article-leading: 1.65;
+}
+
+.oplot-root[data-font-size='lg'] {
+  --oplot-article-size: 17px;
+  --oplot-article-leading: 1.72;
+}
+
+/* Content width */
+.oplot-root[data-width='normal'] {
+  --oplot-max-width: 1440px;
+}
+
+.oplot-root[data-width='wide'] {
+  --oplot-max-width: 1720px;
+}
+
+.oplot-root[data-width='full'] {
+  --oplot-max-width: 100%;
+}
+
+/* Density */
+.oplot-root[data-density='compact'] {
+  --oplot-pad-y: 0.9rem;
+  --oplot-gap: 0.75rem;
+}
+
+.oplot-root[data-density='comfortable'] {
+  --oplot-pad-y: 1.5rem;
+  --oplot-gap: 1.25rem;
+}
+
+.oplot-root[data-density='spacious'] {
+  --oplot-pad-y: 2.25rem;
+  --oplot-gap: 1.75rem;
+}
+
+/* Layout hooks */
+.oplot-container {
+  max-width: var(--oplot-max-width);
+}
+
+.oplot-workspace {
+  padding-top: var(--oplot-pad-y);
+  padding-bottom: var(--oplot-pad-y);
+  gap: var(--oplot-gap);
+}
+
+.oplot-article-body {
+  font-family: var(--oplot-article-font);
+  font-size: var(--oplot-article-size);
+  line-height: var(--oplot-article-leading);
+}
+
+.oplot-accent-btn {
+  background-color: var(--oplot-accent);
+  color: #ffffff;
+}
+
+.oplot-accent-btn:hover {
+  background-color: var(--oplot-accent-hover);
+}
+
+.oplot-nav-active {
+  background-color: var(--oplot-accent-soft);
+  color: var(--oplot-accent-text);
+  border: 1px solid var(--oplot-accent-border);
+}
+
+.oplot-root header {
+  background-color: var(--oplot-surface);
+  border-color: var(--oplot-border);
+}
+
+/* ── Auth Gate (Login & First-Run Admin Bootstrap) ─────────────────────────── */
+
+.oplot-auth-shell {
+  background-color: var(--oplot-bg);
+}
+
+.oplot-auth-card {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.oplot-auth-callout {
+  background-color: #f0f6fc;
+  border-color: #bfdbfe;
+  color: #1e3a5f;
+}
+
+.oplot-auth-label {
+  color: #0f172a;
+}
+
+.oplot-auth-input {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.oplot-auth-input::placeholder {
+  color: #64748b;
+}
+
+.oplot-auth-input:focus {
+  border-color: #1d4ed8;
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.14);
+}
+
+.oplot-auth-submit {
+  background-color: #1d4e73;
+}
+
+.oplot-auth-submit:hover {
+  background-color: #163d5c;
+}
+
+.oplot-auth-muted {
+  color: #64748b;
+}
+
+.oplot-auth-link {
+  color: #1d4ed8;
+}
+
+.oplot-root[data-theme='sepia'] .oplot-auth-card {
+  background-color: #fbf6eb;
+  border-color: #d9c9a8;
+  color: #2c2419;
+}
+
+.oplot-root[data-theme='sepia'] .oplot-auth-callout {
+  background-color: #f1e8d6;
+  border-color: #cbb68d;
+  color: #3f3321;
+}
+
+.oplot-root[data-theme='sepia'] .oplot-auth-label {
+  color: #2c2419;
+}
+
+.oplot-root[data-theme='sepia'] .oplot-auth-input {
+  background-color: #f4ecdc;
+  border-color: #c8b693;
+  color: #2c2419;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-shell {
+  background-color: #12161a;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-card {
+  background-color: #181c20;
+  border-color: #2c333a;
+  color: #e6edf3;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-callout {
+  background-color: #131f27;
+  border-color: #2f5168;
+  color: #d8e6f2;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-label {
+  color: #f0f6fc;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-input {
+  background-color: #1f2429;
+  border-color: #464f58;
+  color: #f0f6fc;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-input::placeholder {
+  color: #8b949e;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-input:focus {
+  border-color: #58a6ff;
+  box-shadow: 0 0 0 3px rgba(56, 139, 253, 0.22);
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-submit {
+  background-color: #1b4f78;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-submit:hover {
+  background-color: #226091;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-muted {
+  color: #9ba5b0;
+}
+
+.oplot-root[data-theme='dark'] .oplot-auth-link {
+  color: #6cb6ff;
+}
+

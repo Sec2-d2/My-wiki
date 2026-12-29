@@ -1,0 +1,18 @@
+# Скопируйте в /etc/pve/firewall/<CTID>.fw на узле Proxmox VE
+# Включает изоляцию контейнера на уровне гипервизора (defense in depth)
+
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: ACCEPT
+log_level_in: warning
+log_level_out: nolog
+dhcp: 0
+macfilter: 1
+ipfilter: 1
+
+[RULES]
+IN ACCEPT -p tcp -dport 443 -log nolog # HTTPS Oplot Wiki
+IN ACCEPT -p tcp -dport 80  -log nolog # HTTP->HTTPS redirect / ACME
+IN ACCEPT -p tcp -dport 22 -source 192.168.10.0/24 -log info # SSH только из admin VLAN
+IN DROP   -p icmp -log nolog

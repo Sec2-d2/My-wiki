@@ -1,0 +1,28 @@
+# Example Vector configuration for shipping Oplot Wiki SIEM logs over TLS
+# Copy to /etc/vector/vector.toml and point sink to your SIEM (OpenSearch, Splunk, Loki, QRadar).
+
+[sources.oplot_docker]
+type = "docker_logs"
+include_containers = ["oplot-wiki-app"]
+
+[transforms.parse_siem]
+type = "remap"
+inputs = ["oplot_docker"]
+source = '''
+parsed, err = parse_json(.message)
+if err == null && parsed.target == "siem" {
+  . = parse_json!(string!(parsed.fields.siem_payload))
+} else {
+  abort
+}
+'''
+
+[sinks.siem_elasticsearch]
+type = "elasticsearch"
+inputs = ["parse_siem"]
+endpoints = ["https://siem.internal.local:9200"]
+bulk.index = "oplot-wiki-security-%Y.%m.%d"
+tls.verify_certificate = true
+auth.strategy = "basic"
+auth.user = "${SIEM_USER}"
+auth.password = "${SIEM_PASSWORD}"

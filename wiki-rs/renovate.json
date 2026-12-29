@@ -1,0 +1,20 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "UTC",
+  "schedule": ["before 6am every weekday"],
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security", "auto-patch"],
+    "automerge": true,
+    "automergeType": "pr"
+  },
+  "packageRules": [
+    {
+      "matchDatasources": ["crate", "docker"],
+      "matchUpdateTypes": ["patch"],
+      "automerge": true,
+      "requiredStatusChecks": ["rust-audit", "trivy-fs-and-config", "trivy-container-image"]
+    }
+  ]
+}

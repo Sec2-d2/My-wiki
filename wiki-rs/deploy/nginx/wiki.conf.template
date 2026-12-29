@@ -1,0 +1,67 @@
+upstream oplot_wiki_app {
+    server app:8080;
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    server_name ${WIKI_DOMAIN};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${WIKI_DOMAIN};
+
+    ssl_certificate /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_session_cache shared:TLS:10m;
+    ssl_session_tickets off;
+
+    # Security headers enforced at the edge (defense in depth alongside Axum)
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+
+    limit_conn wiki_conn 30;
+
+    # Block dotfiles and hidden paths
+    location ~ /\. {
+        deny all;
+        return 404;
+    }
+
+    # Strict rate limit on authentication & MFA verification
+    location ~ ^/api/v1/auth/(login|mfa/verify|sso/login)$ {
+        limit_req zone=wiki_login burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://oplot_wiki_app;
+        include /etc/nginx/conf.d/proxy_common.inc;
+    }
+
+    # General API and UI routes
+    location / {
+        limit_req zone=wiki_api burst=40 nodelay;
+        limit_req_status 429;
+        proxy_pass http://oplot_wiki_app;
+        include /etc/nginx/conf.d/proxy_common.inc;
+    }
+
+    # Restrict health/metrics endpoints to internal network
+    location = /health {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        proxy_pass http://oplot_wiki_app;
+        include /etc/nginx/conf.d/proxy_common.inc;
+    }
+}

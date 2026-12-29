@@ -1,0 +1,6 @@
+{
+  "name": "Oplot Wiki",
+  "description": "Безопасная внутренняя вики-система на Rust (Axum, SQLx, PostgreSQL, Redis): живой прототип, архитектура, модель угроз и полный код MVP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
