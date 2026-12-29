@@ -1,9 +1,6 @@
 import React from 'react';
-import { FilePlus2, Lock, LogIn, LogOut, Search } from 'lucide-react';
-import {
-  canAccessRedisControl,
-  roleDisplayLabelRu,
-} from '../../utils/authGate';
+import { ArrowDown, ArrowUp, FilePlus2, Home, Search } from 'lucide-react';
+import { canAccessRedisControl } from '../../utils/authGate';
 import {
   type EffectiveViewerRole,
   type GuestVisibility,
@@ -18,7 +15,6 @@ interface WikiSidebarProps {
   sections: string[];
   allTags: string[];
   role: EffectiveViewerRole;
-  displayName: string;
   guestVisibility: GuestVisibility;
   redisOnline: boolean;
   isGuestBlocked: boolean;
@@ -27,14 +23,14 @@ interface WikiSidebarProps {
   recentPages: WikiPage[];
   popularPages: WikiPage[];
   activePageId?: string;
+  startPageId?: string | null;
   onSearchChange: (val: string) => void;
   onSectionChange: (val: string) => void;
   onTagChange: (val: string) => void;
-  onOpenAuth: () => void;
-  onLogout: () => void;
   onToggleRedis: () => void;
   onOpenNewPage: () => void;
   onSelectPage: (pageId: string) => void;
+  onMovePage?: (pageId: string, direction: 'up' | 'down') => void;
 }
 
 function highlightMatch(text: string, query: string): React.ReactNode {
@@ -61,7 +57,6 @@ export function WikiSidebar({
   sections,
   allTags,
   role,
-  displayName,
   guestVisibility,
   redisOnline,
   isGuestBlocked,
@@ -70,29 +65,34 @@ export function WikiSidebar({
   recentPages,
   popularPages,
   activePageId,
+  startPageId,
   onSearchChange,
   onSectionChange,
   onTagChange,
-  onOpenAuth,
-  onLogout,
   onToggleRedis,
   onOpenNewPage,
   onSelectPage,
+  onMovePage,
 }: WikiSidebarProps) {
   const isAdmin = canAccessRedisControl(role);
+  const canReorder = isAdmin && Boolean(onMovePage) && !searchQuery.trim() && sectionFilter === 'all' && tagFilter === 'all';
 
   return (
-    <aside className={`w-full shrink-0 space-y-5 ${compact ? 'lg:w-[228px]' : 'lg:w-[272px]'}`}>
-      <div className="space-y-2.5">
+    <aside
+      className={`w-full shrink-0 space-y-6 lg:border-r lg:border-slate-200 lg:pr-6 ${
+        compact ? 'lg:w-[228px]' : 'lg:w-[264px]'
+      }`}
+    >
+      <div className="space-y-2">
         <div className="relative">
           <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Поиск (PG FTS)"
-            aria-label="Полнотекстовый поиск по статьям"
-            className="w-full rounded-lg border border-slate-200 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+            placeholder="Поиск по статьям"
+            aria-label="Поиск по статьям"
+            className="w-full rounded-md border border-slate-200 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
           />
         </div>
         <div className="grid grid-cols-2 gap-2">
@@ -100,7 +100,7 @@ export function WikiSidebar({
             value={sectionFilter}
             onChange={(e) => onSectionChange(e.target.value)}
             aria-label="Фильтр по разделу"
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
           >
             <option value="all">Все разделы</option>
             {sections.map((s) => (
@@ -113,7 +113,7 @@ export function WikiSidebar({
             value={tagFilter}
             onChange={(e) => onTagChange(e.target.value)}
             aria-label="Фильтр по тегу"
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
           >
             <option value="all">Все теги</option>
             {allTags.map((t) => (
@@ -125,61 +125,9 @@ export function WikiSidebar({
         </div>
       </div>
 
-      <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-slate-900">{displayName}</div>
-            <div className="text-[11px] text-slate-500">
-              {roleDisplayLabelRu(role)}
-              {role === 'guest' && guestVisibility === 'closed' ? ' · 401' : ''}
-            </div>
-          </div>
-          {role === 'guest' ? (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Войти
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Выйти
-            </button>
-          )}
-        </div>
-        {isAdmin ? (
-          <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-            <div>
-              <div className="text-xs font-medium text-slate-700">Состояние Redis</div>
-              <div className="font-mono text-[11px] text-slate-500">
-                {redisOnline ? 'X-Cache: HIT' : 'X-Cache: BYPASS (PG)'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onToggleRedis}
-              className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                redisOnline
-                  ? 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-              }`}
-            >
-              {redisOnline ? 'Отключить' : 'Включить'}
-            </button>
-          </div>
-        ) : null}
-      </div>
-
       <nav aria-label="Разделы вики" className="space-y-2">
         <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-semibold text-slate-700">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Статьи ({filteredPages.length})
           </span>
           {canMutate ? (
@@ -187,45 +135,79 @@ export function WikiSidebar({
               type="button"
               onClick={onOpenNewPage}
               title="Создать новую статью"
-              className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-blue-700 hover:text-blue-900"
+              className="oplot-inline-link inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap hover:underline"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
               Создать
             </button>
-          ) : role !== 'guest' ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-              <Lock className="h-3 w-3" />
-              Чтение
-            </span>
           ) : null}
         </div>
         {isGuestBlocked ? (
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs text-slate-500">
-            Доступ для неавторизованных гостей закрыт политикой{' '}
-            <code className="font-mono">guest_visibility = closed</code>.
+          <div className="border-l-2 border-slate-300 pl-3 py-1 text-xs text-slate-500">
+            Доступ к статьям открывается после входа в систему.
+            {guestVisibility === 'closed' ? '' : null}
           </div>
         ) : filteredPages.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs text-slate-500">
-            По запросу ничего не найдено. Сбросьте фильтры или создайте новую статью.
+          <div className="px-1 py-2 text-xs text-slate-500">
+            Ничего не найдено. Сбросьте фильтры или уточните запрос.
           </div>
         ) : (
-          <ul className="space-y-1">
-            {filteredPages.map((p) => {
+          <ul className="space-y-0.5">
+            {filteredPages.map((p, idx) => {
               const isSelected = activePageId === p.id;
+              const isStart = startPageId === p.id;
               return (
-                <li key={p.id}>
+                <li key={p.id} className="group flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => onSelectPage(p.id)}
-                    className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
-                      p.parentId !== null ? 'pl-6' : ''
+                    className={`min-w-0 flex-1 rounded-md px-2.5 py-2 text-left transition-colors ${
+                      p.parentId !== null ? 'pl-5' : ''
                     } ${
-                      isSelected ? 'bg-blue-50 text-blue-900 font-medium' : 'text-slate-700 hover:bg-slate-100'
+                      isSelected
+                        ? 'oplot-sidebar-active'
+                        : 'text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    <div className="truncate text-sm">{highlightMatch(p.title, searchQuery)}</div>
-                    <div className="truncate font-mono text-[11px] text-slate-400">{p.slug}</div>
+                    <div className="flex items-center gap-1.5">
+                      {isStart ? (
+                        <Home
+                          className="h-3 w-3 shrink-0 opacity-60"
+                          aria-label="Стартовая статья"
+                        />
+                      ) : null}
+                      <span className="truncate text-[13.5px]">
+                        {highlightMatch(p.title, searchQuery)}
+                      </span>
+                    </div>
+                    {canMutate ? (
+                      <div className="truncate font-mono text-[10.5px] text-slate-400">
+                        {p.slug}
+                      </div>
+                    ) : null}
                   </button>
+                  {canReorder && onMovePage ? (
+                    <div className="flex shrink-0 flex-col opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onMovePage(p.id, 'up')}
+                        aria-label={`Выше: ${p.title}`}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-25"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === filteredPages.length - 1}
+                        onClick={() => onMovePage(p.id, 'down')}
+                        aria-label={`Ниже: ${p.title}`}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-25"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
@@ -234,11 +216,10 @@ export function WikiSidebar({
       </nav>
 
       {!isGuestBlocked ? (
-        <div className="space-y-4 border-t border-slate-200 pt-4">
+        <div className="space-y-5 border-t border-slate-200 pt-5">
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs text-slate-500">
-              <span className="font-medium text-slate-700">Недавно изменённые</span>
-              <span className="font-mono text-[11px]">{redisOnline ? 'Redis' : 'PG'}</span>
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Обновлённые
             </div>
             <ul className="space-y-1 text-xs">
               {recentPages.map((p) => (
@@ -246,21 +227,22 @@ export function WikiSidebar({
                   <button
                     type="button"
                     onClick={() => onSelectPage(p.id)}
-                    className="flex w-full items-center justify-between gap-2 rounded py-1 text-left text-slate-600 hover:text-blue-700"
+                    className="flex w-full items-center justify-between gap-2 rounded py-1 text-left text-slate-600 hover:text-slate-900"
                   >
                     <span className="truncate">{p.title}</span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
-                      v{p.version}
-                    </span>
+                    {canMutate ? (
+                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-slate-400">
+                        v{p.version}
+                      </span>
+                    ) : null}
                   </button>
                 </li>
               ))}
             </ul>
           </div>
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs text-slate-500">
-              <span className="font-medium text-slate-700">Популярные</span>
-              <span className="font-mono text-[11px]">{redisOnline ? 'Redis' : 'PG'}</span>
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Популярные
             </div>
             <ul className="space-y-1 text-xs">
               {popularPages.map((p) => (
@@ -268,10 +250,10 @@ export function WikiSidebar({
                   <button
                     type="button"
                     onClick={() => onSelectPage(p.id)}
-                    className="flex w-full items-center justify-between gap-2 rounded py-1 text-left text-slate-600 hover:text-blue-700"
+                    className="flex w-full items-center justify-between gap-2 rounded py-1 text-left text-slate-600 hover:text-slate-900"
                   >
                     <span className="truncate">{p.title}</span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-slate-400">
                       {p.viewCount}
                     </span>
                   </button>
@@ -279,6 +261,28 @@ export function WikiSidebar({
               ))}
             </ul>
           </div>
+        </div>
+      ) : null}
+
+      {isAdmin ? (
+        <div className="flex items-center justify-between border-t border-slate-200 pt-4 text-xs">
+          <div>
+            <div className="font-medium text-slate-700">Кэш Redis</div>
+            <div className="font-mono text-[10.5px] text-slate-500">
+              {redisOnline ? 'Включён (HIT)' : 'Обход (BYPASS)'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleRedis}
+            className={`rounded border px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+              redisOnline
+                ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            {redisOnline ? 'Откл.' : 'Вкл.'}
+          </button>
         </div>
       ) : null}
     </aside>

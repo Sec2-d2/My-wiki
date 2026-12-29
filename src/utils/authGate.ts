@@ -1,5 +1,5 @@
-import { streebog512HexSync } from './gostCrypto';
-import { type EffectiveViewerRole, type ManagedUser } from './wikiLogic';
+import { streebog512HexSync } from './gostCrypto.ts';
+import { type EffectiveViewerRole, type ManagedUser } from './wikiLogic.ts';
 
 export interface BootstrapInput {
   setupCompleted: boolean;

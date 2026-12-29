@@ -82,3 +82,43 @@ test('parseDeviceFromUserAgent classifies desktop, mobile, tablet, and bot accur
   const bot = parseDeviceFromUserAgent('nuclei - Open-source vulnerability scanner');
   assert.equal(bot.deviceType, 'bot');
 });
+
+test('resolveHonestCountryCode never invents random countries', async () => {
+  const {
+    cleanIpAddress,
+    resolveHonestCountryCode,
+    sortPagesByOrder,
+    resolveStartPage,
+    classifyWikiLink,
+  } = await import('./edgeSecurity');
+
+  assert.equal(cleanIpAddress('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(cleanIpAddress('203.0.113.10, 10.0.0.1'), '203.0.113.10');
+  assert.equal(resolveHonestCountryCode({ 'cf-ipcountry': 'DE' }, '203.0.113.10'), 'DE');
+  assert.equal(resolveHonestCountryCode({ 'x-geoip-country': 'ru' }, '127.0.0.1'), 'RU');
+  assert.equal(resolveHonestCountryCode({}, '127.0.0.1'), 'LOCAL');
+  assert.equal(resolveHonestCountryCode({}, '192.168.1.15'), 'LOCAL');
+  assert.equal(resolveHonestCountryCode({}, '203.0.113.10'), 'XX');
+
+  const pages = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepEqual(
+    sortPagesByOrder(pages, ['c', 'a']).map((p) => p.id),
+    ['c', 'a', 'b']
+  );
+  assert.equal(resolveStartPage(pages, 'b')?.id, 'b');
+  assert.equal(resolveStartPage(pages, 'missing')?.id, 'a');
+
+  assert.equal(
+    classifyWikiLink('pub', new Set(['pub']), new Set(['pub', 'sec'])),
+    'accessible'
+  );
+  assert.equal(
+    classifyWikiLink('sec', new Set(['pub']), new Set(['pub', 'sec'])),
+    'restricted'
+  );
+  assert.equal(
+    classifyWikiLink('nope', new Set(['pub']), new Set(['pub', 'sec'])),
+    'missing'
+  );
+});
+

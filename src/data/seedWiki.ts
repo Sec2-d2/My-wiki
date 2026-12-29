@@ -7,7 +7,7 @@ import {
   type WikiPage,
   buildContentChangeEntry,
   sealAuditChain,
-} from '../utils/wikiLogic';
+} from '../utils/wikiLogic.ts';
 
 export const SEED_USERS: ManagedUser[] = [
   {
@@ -81,6 +81,8 @@ export const SEED_PAGES: WikiPage[] = [
 
 ## Связанные документы
 
+- Быстрый старт и настройка оформления: [[guides/user-guide|Руководство пользователя]].
+- Резервное копирование и восстановление: [[operations/backup-runbook|Регламент резервного копирования]].
 - Подробнее о разделении хранилищ: [[architecture/storage-boundaries|Границы PostgreSQL и Redis]].
 - Как работают куки, Argon2id и CSRF: [[security/auth-and-rbac|Аутентификация и RBAC]].
 - Планы по интеграции внешнего IdP: [[security/sso-saml-v2|SSO SAML v2 (план)]].`,
@@ -227,7 +229,7 @@ pg_restore --list oplot_wiki_latest.dump | head -n 20
 docker compose exec redis redis-cli PING
 \`\`\`
 
-См. также [[architecture/storage-boundaries|Границы PostgreSQL и Redis]].`,
+См. также [[architecture/overview|Архитектура Oplot Wiki]], [[guides/user-guide|Руководство пользователя]] и [[architecture/storage-boundaries|Границы PostgreSQL и Redis]].`,
   },
   {
     id: 'p-admin-guide',
@@ -381,7 +383,7 @@ curl -fsS https://wiki.company.ru/health
 
 ## 2. Поиск, чтение и редактирование
 
-- Используйте строку **«Поиск (PG FTS)»** и фильтры по разделам/тегам в левой панели.
+- Используйте строку **«Поиск по статьям»** и фильтры по разделам/тегам в левой панели.
 - Для ссылок на другие статьи используйте синтаксис \`[[razdel/slug|Название]]\` — обратные и битые ссылки видны в правой колонке **Оглавление**.
 - При редактировании включена защита от перезаписи чужих правок (**optimistic locking**): если коллега успел сохранить новую версию, система вернёт понятное предупреждение **HTTP 409** и предложит принять свежую версию.
 - Во вкладке **История** доступен построчный diff и безопасный откат (создаёт новую ревизию, не стирая историю).
@@ -467,6 +469,35 @@ curl -fsS https://wiki.company.ru/health
 - Регулярное сканирование **Trivy** (vuln, secret, misconfig), cargo-audit, cargo-deny и гейтированный автопатчинг (Dependabot, Renovate, auto-patch.sh).
 
 Подробные инструкции по настройке и публикации находятся в [[operations/admin-guide|Руководстве администратора]].`,
+  },
+  {
+    id: 'p-sso-saml',
+    parentId: 'p-auth',
+    slug: 'security/sso-saml-v2',
+    title: 'SSO SAML v2 (план)',
+    section: 'security',
+    visibility: 'internal',
+    tags: ['security', 'sso', 'saml', 'oidc'],
+    version: 1,
+    viewCount: 38,
+    updatedBy: 'admin',
+    updatedAt: '2026-12-28T15:00:00Z',
+    deletedAt: null,
+    bodyMd: `# Интеграция внешнего IdP: SSO SAML v2 (план)
+
+В текущей версии Oplot Wiki поддерживается опциональное **OIDC + PKCE S256** (выключено по умолчанию). Поддержка **SAML 2.0** запланирована как отдельный адаптер поверх общей таблицы \`sso_identities\`.
+
+## Запланированные требования безопасности
+
+- Строгая проверка подписи \`XMLDSig\` (запрет unsigned assertions и XXE-парсинга).
+- Проверка \`InResponseTo\`, \`Audience\`, \`Recipient\` и окна времени \`NotBefore\` / \`NotOnOrAfter\`.
+- Одноразовые идентификаторы утверждений (\`Assertion ID\`) в Redis для защиты от replay-атак.
+- Принудительное сопоставление групп IdP к ролям \`reader\` / \`editor\` / \`admin\` по принципу deny-by-default.
+
+## Связанные материалы
+
+- Текущая схема сессий и RBAC: [[security/auth-and-rbac|Аутентификация и RBAC]].
+- Общая архитектура: [[architecture/overview|Архитектура Oplot Wiki]].`,
   },
 ];
 

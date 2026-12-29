@@ -2,7 +2,7 @@ import {
   GOST_GENESIS_HASH,
   GOST_HASH_ALGORITHM_ID,
   streebog512HexSync,
-} from './gostCrypto';
+} from './gostCrypto.ts';
 
 export type UserRole = 'reader' | 'editor' | 'admin';
 export type EffectiveViewerRole = UserRole | 'guest';
@@ -193,6 +193,7 @@ export interface InlineToken {
   value: string;
   href?: string;
   slug?: string;
+  children?: InlineToken[];
 }
 
 export type MdBlock =
@@ -200,7 +201,13 @@ export type MdBlock =
   | { kind: 'paragraph'; tokens: InlineToken[] }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'list'; ordered: boolean; items: InlineToken[][] }
-  | { kind: 'table'; headers: string[]; rows: string[][] }
+  | {
+      kind: 'table';
+      headers: string[];
+      rows: string[][];
+      headerTokens?: InlineToken[][];
+      rowTokens?: InlineToken[][][];
+    }
   | { kind: 'blockquote'; tokens: InlineToken[] }
   | { kind: 'hr' };
 
@@ -262,10 +269,14 @@ export function headingAnchor(text: string): string {
 }
 
 export function extractWikiLinks(source: string): string[] {
+  // Ignore syntax examples inside fenced code blocks and inline code spans
+  const withoutCode = source
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ');
   const set = new Set<string>();
   const re = new RegExp(WIKI_LINK_RE.source, 'g');
   let m: RegExpExecArray | null;
-  while ((m = re.exec(source)) !== null) {
+  while ((m = re.exec(withoutCode)) !== null) {
     const slug = m[1].trim().toLowerCase();
     if (!slug.includes('..') && slug.length <= 180) {
       set.add(slug);
@@ -314,9 +325,13 @@ function tokenizeInline(line: string, neutralized: string[]): InlineToken[] {
     } else if (match[4]) {
       tokens.push({ kind: 'code', value: match[4] });
     } else if (match[5]) {
-      tokens.push({ kind: 'strong', value: match[5] });
+      const inner = match[5];
+      const children = inner.includes('`') ? tokenizeInline(inner, neutralized) : undefined;
+      tokens.push({ kind: 'strong', value: inner, children });
     } else if (match[6]) {
-      tokens.push({ kind: 'em', value: match[6] });
+      const inner = match[6];
+      const children = inner.includes('`') ? tokenizeInline(inner, neutralized) : undefined;
+      tokens.push({ kind: 'em', value: inner, children });
     } else if (match[7] && match[8]) {
       tokens.push({ kind: 'link', value: match[7], href: match[8] });
     }
@@ -413,7 +428,9 @@ export function parseMarkdownSafe(source: string): ParsedMarkdown {
         rows.push(splitRow(lines[i]));
         i += 1;
       }
-      blocks.push({ kind: 'table', headers, rows });
+      const headerTokens = headers.map((cell) => tokenizeInline(cell, neutralizedThreats));
+      const rowTokens = rows.map((row) => row.map((cell) => tokenizeInline(cell, neutralizedThreats)));
+      blocks.push({ kind: 'table', headers, rows, headerTokens, rowTokens });
       continue;
     }
 

@@ -6,10 +6,11 @@ import {
   CheckCircle2,
   ChevronRight,
   Link2,
-  Lock,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { sortPagesByOrder } from '../utils/edgeSecurity';
+import { GOST_HASH_SHORT_LABEL } from '../utils/gostCrypto';
 import {
   type AttachmentItem,
   type AuditLogEntry,
@@ -33,7 +34,6 @@ import {
   parseMarkdownSafe,
   visibilityLabelRu,
 } from '../utils/wikiLogic';
-import { GOST_HASH_SHORT_LABEL } from '../utils/gostCrypto';
 import { AuditSiemPanel } from './AuditSiemPanel';
 import { SafeMarkdownView } from './SafeMarkdownView';
 import { AttachmentsTab } from './wiki/AttachmentsTab';
@@ -46,6 +46,8 @@ type SubTab = 'view' | 'edit' | 'history' | 'attachments' | 'audit';
 
 interface WikiWorkspaceProps {
   pages: WikiPage[];
+  pageOrder: string[];
+  startPageId: string | null;
   revisions: PageRevision[];
   attachments: AttachmentItem[];
   auditLogs: AuditLogEntry[];
@@ -53,13 +55,11 @@ interface WikiWorkspaceProps {
   siemFormat: SiemFormat;
   activePageId: string;
   role: EffectiveViewerRole;
-  displayName: string;
   guestVisibility: GuestVisibility;
   redisOnline: boolean;
   uiPrefs: UiPreferences;
   onSelectPage: (pageId: string) => void;
   onOpenAuth: () => void;
-  onLogout: () => void;
   onToggleRedis: () => void;
   onUpdatePage: (updated: WikiPage, summary: string, revision: PageRevision) => void;
   onSoftDelete: (page: WikiPage) => void;
@@ -67,6 +67,7 @@ interface WikiWorkspaceProps {
   onRecordAudit: (entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) => void;
   onOpenNewPage: () => void;
   onOpenTransfer: (page: WikiPage) => void;
+  onMovePage?: (pageId: string, direction: 'up' | 'down') => void;
 }
 
 function formatDateRu(iso: string): string {
@@ -84,6 +85,8 @@ function formatDateRu(iso: string): string {
 
 export function WikiWorkspace({
   pages,
+  pageOrder,
+  startPageId,
   revisions,
   attachments,
   auditLogs,
@@ -91,13 +94,11 @@ export function WikiWorkspace({
   siemFormat,
   activePageId,
   role,
-  displayName,
   guestVisibility,
   redisOnline,
   uiPrefs,
   onSelectPage,
   onOpenAuth,
-  onLogout,
   onToggleRedis,
   onUpdatePage,
   onSoftDelete,
@@ -105,6 +106,7 @@ export function WikiWorkspace({
   onRecordAudit,
   onOpenNewPage,
   onOpenTransfer,
+  onMovePage,
 }: WikiWorkspaceProps) {
   const [subTab, setSubTab] = useState<SubTab>('view');
   const [searchQuery, setSearchQuery] = useState('');
@@ -125,9 +127,21 @@ export function WikiWorkspace({
   const [inspectedName, setInspectedName] = useState<string>('');
 
   const auditRole: UserRole = role === 'guest' ? 'reader' : role;
+  const allActivePages = useMemo(
+    () => pages.filter((p) => p.deletedAt === null),
+    [pages]
+  );
+  const allExistingSlugs = useMemo(
+    () => new Set(allActivePages.map((p) => p.slug)),
+    [allActivePages]
+  );
   const activePages = useMemo(
-    () => pages.filter((p) => p.deletedAt === null && canViewPage(role, p.visibility, guestVisibility)),
-    [pages, role, guestVisibility]
+    () =>
+      sortPagesByOrder(
+        allActivePages.filter((p) => canViewPage(role, p.visibility, guestVisibility)),
+        pageOrder
+      ),
+    [allActivePages, role, guestVisibility, pageOrder]
   );
   const activePage = activePages.find((p) => p.id === activePageId) ?? activePages[0];
   const existingSlugs = useMemo(() => new Set(activePages.map((p) => p.slug)), [activePages]);
@@ -141,21 +155,47 @@ export function WikiWorkspace({
     return activePages.filter((p) => {
       if (sectionFilter !== 'all' && p.section !== sectionFilter) return false;
       if (tagFilter !== 'all' && !p.tags.includes(tagFilter)) return false;
-      return !q || p.title.toLowerCase().includes(q) || p.bodyMd.toLowerCase().includes(q) || p.slug.toLowerCase().includes(q);
+      return (
+        !q ||
+        p.title.toLowerCase().includes(q) ||
+        p.bodyMd.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q)
+      );
     });
   }, [activePages, searchQuery, sectionFilter, tagFilter]);
 
-  const recentPages = useMemo(() => [...activePages].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3), [activePages]);
-  const popularPages = useMemo(() => [...activePages].sort((a, b) => b.viewCount - a.viewCount).slice(0, 3), [activePages]);
+  const recentPages = useMemo(
+    () => [...activePages].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3),
+    [activePages]
+  );
+  const popularPages = useMemo(
+    () => [...activePages].sort((a, b) => b.viewCount - a.viewCount).slice(0, 3),
+    [activePages]
+  );
   const parsed = useMemo(() => parseMarkdownSafe(activePage ? activePage.bodyMd : ''), [activePage]);
-  const breadcrumbs = useMemo(() => (activePage ? buildBreadcrumbs(activePage, activePages) : []), [activePage, activePages]);
-  const backlinks = useMemo(
-    () => (activePage ? activePages.filter((p) => p.id !== activePage.id && extractWikiLinks(p.bodyMd).includes(activePage.slug)) : []),
+  const breadcrumbs = useMemo(
+    () => (activePage ? buildBreadcrumbs(activePage, activePages) : []),
     [activePage, activePages]
   );
-  const brokenLinks = useMemo(() => parsed.wikiLinks.filter((slug) => !existingSlugs.has(slug)), [parsed.wikiLinks, existingSlugs]);
+  const backlinks = useMemo(
+    () =>
+      activePage
+        ? activePages.filter(
+            (p) => p.id !== activePage.id && extractWikiLinks(p.bodyMd).includes(activePage.slug)
+          )
+        : [],
+    [activePage, activePages]
+  );
+  // Only count truly non-existent slugs as broken links (restricted pages require sign-in)
+  const brokenLinks = useMemo(
+    () => parsed.wikiLinks.filter((slug) => !allExistingSlugs.has(slug)),
+    [parsed.wikiLinks, allExistingSlugs]
+  );
   const pageRevisions = useMemo(
-    () => (activePage ? revisions.filter((r) => r.pageId === activePage.id).sort((a, b) => b.version - a.version) : []),
+    () =>
+      activePage
+        ? revisions.filter((r) => r.pageId === activePage.id).sort((a, b) => b.version - a.version)
+        : [],
     [revisions, activePage]
   );
   const pageAttachments = useMemo(
@@ -186,8 +226,8 @@ export function WikiWorkspace({
       kind: 'error',
       text:
         role === 'guest'
-          ? `HTTP 401 UNAUTHORIZED: действие недоступно гостю. Войдите под ролью editor или admin.`
-          : `HTTP 403 FORBIDDEN: роль «${role}» имеет права только на чтение.`,
+          ? 'Недостаточно прав. Войдите под учётной записью редактора или администратора.'
+          : 'Ваша роль позволяет только чтение статей.',
     });
   };
 
@@ -213,18 +253,22 @@ export function WikiWorkspace({
     const lock = applyOptimisticUpdate(activePage.version + remoteVersionOffset, expectedVersion);
     if (!lock.ok) {
       onRecordAudit({
-        actor: role, role: auditRole, action: 'page.update_conflict', entityType: 'page',
-        entityId: activePage.slug, outcome: 'conflict',
+        actor: role,
+        role: auditRole,
+        action: 'page.update_conflict',
+        entityType: 'page',
+        entityId: activePage.slug,
+        outcome: 'conflict',
         detail: `HTTP 409 VERSION_CONFLICT: expected=${lock.expected}, current=${lock.current}.`,
       });
       setBanner({
         kind: 'warn',
-        text: `HTTP 409 VERSION_CONFLICT: статья изменена параллельно (ваша v${lock.expected}, в PG уже v${lock.current}).`,
+        text: `Конфликт версий: статья изменена параллельно (ваша v${lock.expected}, текущая v${lock.current}).`,
       });
       return;
     }
     if (!draftTitle.trim()) {
-      setBanner({ kind: 'error', text: 'HTTP 400 VALIDATION_ERROR: заголовок не может быть пустым.' });
+      setBanner({ kind: 'error', text: 'Заголовок не может быть пустым.' });
       return;
     }
     const now = new Date().toISOString();
@@ -235,18 +279,27 @@ export function WikiWorkspace({
       bodyMd: draftBody,
       section: draftSection,
       visibility: draftVisibility,
-      tags: draftTags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean),
+      tags: draftTags
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean),
       version: lock.newVersion,
       updatedBy: role,
       updatedAt: now,
     };
     onUpdatePage(updated, summary, {
-      id: `rev-${Date.now()}`, pageId: activePage.id, version: lock.newVersion,
-      title: updated.title, bodyMd: updated.bodyMd, summary, author: role, createdAt: now,
+      id: `rev-${Date.now()}`,
+      pageId: activePage.id,
+      version: lock.newVersion,
+      title: updated.title,
+      bodyMd: updated.bodyMd,
+      summary,
+      author: role,
+      createdAt: now,
     });
     setExpectedVersion(lock.newVersion);
     setRemoteVersionOffset(0);
-    setBanner({ kind: 'ok', text: `Сохранена версия ${lock.newVersion}. Инвалидированы ключи кэша Redis.` });
+    setBanner({ kind: 'ok', text: `Сохранена версия ${lock.newVersion}.` });
     setSubTab('view');
   };
 
@@ -256,11 +309,21 @@ export function WikiWorkspace({
     const newVersion = activePage.version + 1;
     const now = new Date().toISOString();
     const summary = `Откат к версии ${rev.version}`;
-    onUpdatePage({ ...activePage, title: rev.title, bodyMd: rev.bodyMd, version: newVersion, updatedBy: role, updatedAt: now }, summary, {
-      id: `rev-${Date.now()}`, pageId: activePage.id, version: newVersion,
-      title: rev.title, bodyMd: rev.bodyMd, summary, author: role, createdAt: now,
-    });
-    setBanner({ kind: 'ok', text: `Выполнен откат к v${rev.version} — создана новая ревизия v${newVersion}.` });
+    onUpdatePage(
+      { ...activePage, title: rev.title, bodyMd: rev.bodyMd, version: newVersion, updatedBy: role, updatedAt: now },
+      summary,
+      {
+        id: `rev-${Date.now()}`,
+        pageId: activePage.id,
+        version: newVersion,
+        title: rev.title,
+        bodyMd: rev.bodyMd,
+        summary,
+        author: role,
+        createdAt: now,
+      }
+    );
+    setBanner({ kind: 'ok', text: `Выполнен откат к v${rev.version} — создана версия v${newVersion}.` });
     setSubTab('view');
   };
 
@@ -268,7 +331,7 @@ export function WikiWorkspace({
     if (!activePage) return;
     if (!canMutate) return denyMutation('page.delete_denied', activePage.slug, 'удалить статью');
     onSoftDelete(activePage);
-    setBanner({ kind: 'ok', text: `Страница «${activePage.title}» мягко удалена (deleted_at установлен).` });
+    setBanner({ kind: 'ok', text: `Статья «${activePage.title}» перемещена в корзину.` });
   };
 
   const handleNavigateSlug = (slug: string) => {
@@ -277,9 +340,14 @@ export function WikiWorkspace({
       onSelectPage(target.id);
       setSubTab('view');
       setBanner(null);
-    } else {
-      setBanner({ kind: 'warn', text: `Битая wiki-ссылка [[${slug}]]: страница пока не существует.` });
+      return;
     }
+    const hiddenTarget = allActivePages.find((p) => p.slug === slug);
+    if (hiddenTarget) {
+      onOpenAuth();
+      return;
+    }
+    setBanner({ kind: 'warn', text: `Страница «${slug}» пока не создана.` });
   };
 
   const runSampleMagicCheck = (label: string, bytes: Uint8Array, filename: string) => {
@@ -288,12 +356,25 @@ export function WikiWorkspace({
     setInspectResult(res);
     setInspectedName(label);
     if (!res.allowed) {
-      onRecordAudit({ actor: role, role: auditRole, action: 'attachment.upload', entityType: 'attachment', entityId: filename, outcome: 'denied', detail: res.reason });
+      onRecordAudit({
+        actor: role,
+        role: auditRole,
+        action: 'attachment.upload',
+        entityType: 'attachment',
+        entityId: filename,
+        outcome: 'denied',
+        detail: res.reason,
+      });
     } else if (role !== 'guest' && checkPermission(role, 'attachment.upload')) {
       onAddAttachment({
-        id: `att-${Date.now()}`, pageId: activePage.id, originalName: res.safeFilename,
-        detectedMime: res.detectedMime, sizeBytes: bytes.length, sha256Short: Math.random().toString(16).slice(2, 14),
-        uploadedBy: role, createdAt: new Date().toISOString(),
+        id: `att-${Date.now()}`,
+        pageId: activePage.id,
+        originalName: res.safeFilename,
+        detectedMime: res.detectedMime,
+        sizeBytes: bytes.length,
+        sha256Short: Math.random().toString(16).slice(2, 14),
+        uploadedBy: role,
+        createdAt: new Date().toISOString(),
       });
     }
   };
@@ -313,7 +394,12 @@ export function WikiWorkspace({
     setSubTab('audit');
     if (role === 'guest' || !checkPermission(role, 'audit.read')) {
       onRecordAudit({
-        actor: role, role: auditRole, action: 'audit.read', entityType: 'audit_logs', entityId: '*', outcome: 'denied',
+        actor: role,
+        role: auditRole,
+        action: 'audit.read',
+        entityType: 'audit_logs',
+        entityId: '*',
+        outcome: 'denied',
         detail: `RequireAdmin отклонил чтение аудита для роли ${role} (HTTP 403).`,
       });
     }
@@ -331,7 +417,7 @@ export function WikiWorkspace({
   };
 
   return (
-    <div className="oplot-container oplot-workspace mx-auto flex w-full flex-col gap-5 px-4 py-6 lg:flex-row lg:px-8">
+    <div className="oplot-container oplot-workspace mx-auto flex w-full flex-col px-4 lg:flex-row lg:px-8">
       <WikiSidebar
         compact={uiPrefs.compactSidebar}
         searchQuery={searchQuery}
@@ -340,7 +426,6 @@ export function WikiWorkspace({
         sections={sections}
         allTags={allTags}
         role={role}
-        displayName={displayName}
         guestVisibility={guestVisibility}
         redisOnline={redisOnline}
         isGuestBlocked={isGuestBlocked}
@@ -349,92 +434,98 @@ export function WikiWorkspace({
         recentPages={recentPages}
         popularPages={popularPages}
         activePageId={activePage?.id}
+        startPageId={startPageId}
         onSearchChange={setSearchQuery}
         onSectionChange={setSectionFilter}
         onTagChange={setTagFilter}
-        onOpenAuth={onOpenAuth}
-        onLogout={onLogout}
         onToggleRedis={onToggleRedis}
         onOpenNewPage={onOpenNewPage}
-        onSelectPage={(id) => { onSelectPage(id); setSubTab('view'); setBanner(null); }}
+        onSelectPage={(id) => {
+          onSelectPage(id);
+          setSubTab('view');
+          setBanner(null);
+        }}
+        onMovePage={onMovePage}
       />
 
       <main className="min-w-0 flex-1 space-y-4">
-        {!redisOnline ? (
-          <div role="status" className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+        {!redisOnline && role === 'admin' ? (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 border-l-2 border-amber-500 bg-amber-50 px-4 py-2.5 text-sm text-amber-950"
+          >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <div>
-              <strong className="font-semibold">Режим деградации (Redis недоступен):</strong> чтение
-              страниц и поиска работает напрямую через PostgreSQL (<code className="font-mono text-xs">X-Cache: BYPASS</code>).
-            </div>
+            <span>
+              Кэш Redis отключён — чтение идёт напрямую из базы (<code className="font-mono text-xs">BYPASS</code>).
+            </span>
           </div>
         ) : null}
 
         {banner ? (
           <div
             role="alert"
-            className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+            className={`flex items-start justify-between gap-3 border-l-2 px-4 py-2.5 text-sm ${
               banner.kind === 'error'
-                ? 'border-red-200 bg-red-50 text-red-900'
+                ? 'border-red-600 bg-red-50 text-red-900'
                 : banner.kind === 'warn'
-                ? 'border-amber-200 bg-amber-50 text-amber-950'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                ? 'border-amber-500 bg-amber-50 text-amber-950'
+                : 'border-emerald-600 bg-emerald-50 text-emerald-950'
             }`}
           >
             <div className="flex items-start gap-2">
-              {banner.kind === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" /> : <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />}
+              {banner.kind === 'ok' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+              ) : (
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
               <span>{banner.text}</span>
             </div>
-            <button type="button" onClick={() => setBanner(null)} className="text-xs font-medium underline whitespace-nowrap">Скрыть</button>
-          </div>
-        ) : null}
-
-        {role === 'guest' && guestVisibility === 'public_only' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950">
-            <span>
-              Режим гостя (только чтение): показаны <strong>общие статьи</strong> без права
-              редактирования.
-            </span>
             <button
               type="button"
-              onClick={onOpenAuth}
-              className="font-semibold underline hover:opacity-80"
+              onClick={() => setBanner(null)}
+              className="text-xs font-medium underline whitespace-nowrap"
             >
-              Войти
+              Скрыть
             </button>
           </div>
         ) : null}
 
         {isGuestBlocked ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
-              <div className="space-y-3">
-                <h1 className="text-lg font-semibold text-slate-900">HTTP 401 UNAUTHORIZED — доступ для гостей закрыт</h1>
-                <p className="max-w-[60ch] text-sm leading-relaxed text-slate-600">
-                  Установлена политика <code className="font-mono text-xs">guest_visibility = closed</code>. Запросы без сессии отклоняются сервером.
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
-                  >
-                    Войти в систему
-                  </button>
-                </div>
-              </div>
-            </div>
+          <div className="max-w-[60ch] space-y-4 py-8">
+            <h1 className="oplot-display-heading text-2xl font-semibold text-slate-900">
+              Доступ к базе знаний закрыт
+            </h1>
+            <p className="text-sm leading-relaxed text-slate-600">
+              Администратор ограничил просмотр статей для неавторизованных посетителей. Войдите в
+              учётную запись, чтобы продолжить работу.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="oplot-accent-btn rounded-md px-4 py-2 text-xs font-medium"
+            >
+              Войти в систему
+            </button>
           </div>
         ) : activePage ? (
-          <div className="rounded-xl border border-slate-200 bg-white">
-            <div className="border-b border-slate-100 px-6 py-4">
+          <div className="space-y-2">
+            {/* Editorial metadata & sub-navigation bar */}
+            <div className="border-b border-slate-200 pb-3">
               <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                 <span>{activePage.section}</span>
                 {breadcrumbs.map((bc, idx) => (
                   <React.Fragment key={bc.id}>
                     <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                    <button type="button" onClick={() => { onSelectPage(bc.id); setSubTab('view'); }} className={`hover:text-blue-700 ${idx === breadcrumbs.length - 1 ? 'font-medium text-slate-800' : ''}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectPage(bc.id);
+                        setSubTab('view');
+                      }}
+                      className={`hover:text-slate-900 ${
+                        idx === breadcrumbs.length - 1 ? 'font-medium text-slate-800' : ''
+                      }`}
+                    >
                       {bc.title}
                     </button>
                   </React.Fragment>
@@ -442,33 +533,52 @@ export function WikiWorkspace({
               </div>
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span className="font-mono tabular-nums">Версия {activePage.version}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Автор: {activePage.updatedBy}</span>
-                  <span aria-hidden="true">·</span>
                   <span className="tabular-nums">{formatDateRu(activePage.updatedAt)}</span>
                   <span aria-hidden="true">·</span>
-                  <span className={activePage.visibility === 'public' ? 'font-medium text-emerald-700' : activePage.visibility === 'restricted' ? 'font-medium text-amber-800' : 'text-slate-600'}>
-                    {visibilityLabelRu(activePage.visibility)}
-                  </span>
+                  <span>{activePage.updatedBy}</span>
+                  {canMutate ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">v{activePage.version}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          activePage.visibility === 'public'
+                            ? 'font-medium text-emerald-700'
+                            : activePage.visibility === 'restricted'
+                            ? 'font-medium text-amber-800'
+                            : 'text-slate-600'
+                        }
+                      >
+                        {visibilityLabelRu(activePage.visibility)}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
-                <div className="flex max-w-full shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
+
+                {/* Underline sub-tabs — hide Editor from read-only roles */}
+                <div className="flex max-w-full shrink-0 flex-nowrap items-center gap-4 overflow-x-auto">
                   {([
-                    { id: 'view', label: 'Просмотр', fn: () => setSubTab('view') },
-                    { id: 'edit', label: 'Редактор', fn: openEditor, lock: !canMutate },
+                    { id: 'view', label: 'Чтение', fn: () => setSubTab('view') },
+                    ...(canMutate
+                      ? [{ id: 'edit' as SubTab, label: 'Редактор', fn: openEditor }]
+                      : []),
                     { id: 'history', label: 'История', fn: handleOpenHistory },
                     { id: 'attachments', label: 'Вложения', fn: () => setSubTab('attachments') },
-                    ...(role === 'admin' ? [{ id: 'audit' as SubTab, label: 'Аудит', fn: handleOpenAudit }] : []),
-                  ] as { id: SubTab; label: string; fn: () => void; lock?: boolean }[]).map((t) => (
+                    ...(role === 'admin'
+                      ? [{ id: 'audit' as SubTab, label: 'Аудит', fn: handleOpenAudit }]
+                      : []),
+                  ] as { id: SubTab; label: string; fn: () => void }[]).map((t) => (
                     <button
                       key={t.id}
                       type="button"
                       onClick={t.fn}
-                      className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                        subTab === t.id ? 'bg-white text-slate-900 shadow-sm' : t.lock ? 'text-slate-400 hover:text-red-700' : 'text-slate-600 hover:text-slate-900'
+                      className={`pb-1 text-xs whitespace-nowrap transition-colors ${
+                        subTab === t.id
+                          ? 'oplot-nav-active'
+                          : 'border-b-2 border-transparent font-medium text-slate-500 hover:text-slate-900'
                       }`}
                     >
-                      {t.lock ? <Lock className="h-3 w-3" /> : null}
                       {t.label}
                     </button>
                   ))}
@@ -477,124 +587,231 @@ export function WikiWorkspace({
             </div>
 
             {subTab === 'view' ? (
-              <div className={`grid grid-cols-1 gap-6 p-6 ${uiPrefs.showToc ? 'xl:grid-cols-[minmax(0,1fr)_240px]' : ''}`}>
+              <div
+                className={`grid grid-cols-1 gap-8 pt-4 ${
+                  uiPrefs.showToc ? 'xl:grid-cols-[minmax(0,1fr)_228px]' : ''
+                }`}
+              >
                 <article className="oplot-article-body min-w-0 space-y-4">
-                  {!canMutate ? (
-                    <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-                      <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span>Режим только для чтения (роль <strong>{role === 'guest' ? 'Гость' : role}</strong>): правка, удаление и перенос заблокированы.</span>
-                    </div>
-                  ) : null}
                   {parsed.neutralizedThreats.length > 0 ? (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-                      <span className="font-semibold text-slate-900">Санитайзер активен:</span> {parsed.neutralizedThreats.join('; ')}.
+                    <div className="border-l-2 border-slate-400 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+                      <span className="font-semibold text-slate-900">Санитайзер:</span>{' '}
+                      {parsed.neutralizedThreats.join('; ')}.
                     </div>
                   ) : null}
-                  <SafeMarkdownView blocks={parsed.blocks} existingSlugs={existingSlugs} onNavigateSlug={handleNavigateSlug} />
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-                    <span className="font-mono text-xs text-slate-400">slug: {activePage.slug}</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => (!canMutate ? denyMutation('page.transfer_denied', activePage.slug, 'перенести статью') : onOpenTransfer(activePage))}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-                          canMutate ? 'text-slate-800 hover:bg-slate-50' : 'text-slate-400 hover:bg-red-50 hover:text-red-700'
-                        }`}
-                      >
-                        {canMutate ? <ArrowLeftRight className="h-3.5 w-3.5 text-blue-700" /> : <Lock className="h-3.5 w-3.5" />}
-                        Перенести
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDelete}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-                          canMutate ? 'text-red-700 hover:bg-red-50' : 'text-slate-400 hover:bg-red-50 hover:text-red-700'
-                        }`}
-                      >
-                        {canMutate ? <Trash2 className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                        Удалить статью
-                      </button>
+
+                  <SafeMarkdownView
+                    blocks={parsed.blocks}
+                    existingSlugs={existingSlugs}
+                    allExistingSlugs={allExistingSlugs}
+                    onNavigateSlug={handleNavigateSlug}
+                    onRestrictedSlugClick={() => onOpenAuth()}
+                  />
+
+                  {canMutate ? (
+                    <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
+                      <span className="font-mono text-xs text-slate-400">
+                        slug: {activePage.slug}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenTransfer(activePage)}
+                          className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-800 hover:bg-slate-50"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5 opacity-75" />
+                          Перенести
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDelete}
+                          className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Удалить статью
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </article>
+
                 {uiPrefs.showToc ? (
-                  <aside className="space-y-5 border-t border-slate-100 pt-4 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5">
+                  <aside className="space-y-5 border-t border-slate-200 pt-5 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5">
                     <div>
-                      <div className="mb-2 text-xs font-semibold text-slate-800">Оглавление</div>
-                      {parsed.toc.length === 0 ? <div className="text-xs text-slate-400">Нет заголовков</div> : (
+                      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Оглавление
+                      </div>
+                      {parsed.toc.length === 0 ? (
+                        <div className="text-xs text-slate-400">Нет заголовков</div>
+                      ) : (
                         <ul className="space-y-1.5 text-xs">
                           {parsed.toc.map((item) => (
-                            <li key={item.id} style={{ paddingLeft: `${(item.level - 1) * 10}px` }}>
-                              <a href={`#${item.id}`} className="text-slate-600 hover:text-blue-700">{item.text}</a>
+                            <li
+                              key={item.id}
+                              style={{ paddingLeft: `${(item.level - 1) * 10}px` }}
+                            >
+                              <a
+                                href={`#${item.id}`}
+                                className="text-slate-600 hover:text-slate-900"
+                              >
+                                {item.text}
+                              </a>
                             </li>
                           ))}
                         </ul>
                       )}
                     </div>
-                    <div className="border-t border-slate-100 pt-4">
-                      <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                        <Link2 className="h-3.5 w-3.5 text-slate-400" />Обратные ссылки ({backlinks.length})
+
+                    <div className="border-t border-slate-200 pt-4">
+                      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        <Link2 className="h-3.5 w-3.5" />
+                        Обратные ссылки ({backlinks.length})
                       </div>
-                      {backlinks.length === 0 ? <div className="text-xs text-slate-400">Нет входящих ссылок</div> : (
+                      {backlinks.length === 0 ? (
+                        <div className="text-xs text-slate-400">Нет входящих ссылок</div>
+                      ) : (
                         <ul className="space-y-1.5 text-xs">
                           {backlinks.map((b) => (
                             <li key={b.id}>
-                              <button type="button" onClick={() => onSelectPage(b.id)} className="inline-flex items-center gap-1 text-left text-blue-700 hover:underline">
-                                <ArrowRight className="h-3 w-3 shrink-0" />{b.title}
+                              <button
+                                type="button"
+                                onClick={() => onSelectPage(b.id)}
+                                className="oplot-inline-link inline-flex items-center gap-1 text-left hover:underline"
+                              >
+                                <ArrowRight className="h-3 w-3 shrink-0" />
+                                {b.title}
                               </button>
                             </li>
                           ))}
                         </ul>
                       )}
                     </div>
-                    <div className="border-t border-slate-100 pt-4">
-                      <div className="mb-2 text-xs font-semibold text-slate-800">Битые ссылки ({brokenLinks.length})</div>
-                      {brokenLinks.length === 0 ? <div className="text-xs text-slate-400">Все wiki-ссылки ведут на статьи</div> : (
-                        <ul className="space-y-1 text-xs">{brokenLinks.map((slug) => <li key={slug} className="font-mono text-red-700">[[{slug}]]</li>)}</ul>
-                      )}
-                    </div>
+
+                    {brokenLinks.length > 0 ? (
+                      <div className="border-t border-slate-200 pt-4">
+                        <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-red-700">
+                          Несозданные ссылки ({brokenLinks.length})
+                        </div>
+                        <ul className="space-y-1 text-xs">
+                          {brokenLinks.map((slug) => (
+                            <li key={slug} className="font-mono text-red-700">
+                              [[{slug}]]
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                   </aside>
                 ) : null}
               </div>
             ) : null}
 
-            {subTab === 'edit' ? (
-              <form onSubmit={handleSaveEdit} className="space-y-4 p-6">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+            {subTab === 'edit' && canMutate ? (
+              <form onSubmit={handleSaveEdit} className="space-y-4 py-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-slate-300 bg-slate-50 px-4 py-2 text-xs text-slate-700">
                   <div className="flex items-center gap-3">
-                    <span>Ожидаемая: <strong className="font-mono">v{expectedVersion}</strong></span>
+                    <span>
+                      Версия редактирования: <strong className="font-mono">v{expectedVersion}</strong>
+                    </span>
                     <span>·</span>
-                    <span>В PG: <strong className="font-mono">v{activePage.version + remoteVersionOffset}</strong></span>
+                    <span>
+                      Текущая: <strong className="font-mono">v{activePage.version + remoteVersionOffset}</strong>
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setRemoteVersionOffset((v) => v + 1)} className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100">Симулировать правку коллеги</button>
+                    <button
+                      type="button"
+                      onClick={() => setRemoteVersionOffset((v) => v + 1)}
+                      className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      Симулировать конфликт
+                    </button>
                     {remoteVersionOffset > 0 ? (
-                      <button type="button" onClick={() => { setExpectedVersion(activePage.version + remoteVersionOffset); setBanner(null); }} className="rounded border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700">Принять версию PG</button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpectedVersion(activePage.version + remoteVersionOffset);
+                          setBanner(null);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700"
+                      >
+                        Принять актуальную
+                      </button>
                     ) : null}
                   </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-                  <input value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} aria-label="Заголовок" className="rounded-lg border border-slate-200 px-3 py-2 text-sm md:col-span-2" />
-                  <input value={draftSection} onChange={(e) => setDraftSection(e.target.value)} aria-label="Раздел" className="rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm" />
-                  <select value={draftVisibility} onChange={(e) => setDraftVisibility(e.target.value as PageVisibility)} aria-label="Видимость" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  <input
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    aria-label="Заголовок"
+                    className="rounded border border-slate-300 bg-white px-3 py-2 text-sm md:col-span-2"
+                  />
+                  <input
+                    value={draftSection}
+                    onChange={(e) => setDraftSection(e.target.value)}
+                    aria-label="Раздел"
+                    className="rounded border border-slate-300 bg-white px-3 py-2 font-mono text-sm"
+                  />
+                  <select
+                    value={draftVisibility}
+                    onChange={(e) => setDraftVisibility(e.target.value as PageVisibility)}
+                    aria-label="Видимость"
+                    className="rounded border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
                     <option value="public">Публичная</option>
                     <option value="internal">Внутренняя</option>
                     <option value="restricted">Ограниченная</option>
                   </select>
                 </div>
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  <textarea rows={15} value={draftBody} onChange={(e) => setDraftBody(e.target.value)} aria-label="Текст Markdown" className="w-full rounded-lg border border-slate-200 bg-slate-50/60 p-3 font-mono text-[13px] leading-relaxed" />
-                  <div className="thin-scroll h-[340px] overflow-y-auto rounded-lg border border-slate-200 bg-white p-4">
-                    <SafeMarkdownView blocks={draftPreview.blocks} existingSlugs={existingSlugs} onNavigateSlug={handleNavigateSlug} />
+                  <textarea
+                    rows={15}
+                    value={draftBody}
+                    onChange={(e) => setDraftBody(e.target.value)}
+                    aria-label="Текст Markdown"
+                    className="w-full rounded border border-slate-300 bg-white p-3 font-mono text-[13px] leading-relaxed"
+                  />
+                  <div className="thin-scroll h-[340px] overflow-y-auto rounded border border-slate-200 bg-white p-4">
+                    <SafeMarkdownView
+                      blocks={draftPreview.blocks}
+                      existingSlugs={existingSlugs}
+                      allExistingSlugs={allExistingSlugs}
+                      onNavigateSlug={handleNavigateSlug}
+                      onRestrictedSlugClick={() => onOpenAuth()}
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <input value={draftTags} onChange={(e) => setDraftTags(e.target.value)} placeholder="Теги через запятую" aria-label="Теги" className="rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs" />
-                  <input value={draftSummary} onChange={(e) => setDraftSummary(e.target.value)} placeholder="Комментарий к ревизии" aria-label="Комментарий к ревизии" className="rounded-lg border border-slate-200 px-3 py-2 text-xs" />
+                  <input
+                    value={draftTags}
+                    onChange={(e) => setDraftTags(e.target.value)}
+                    placeholder="Теги через запятую"
+                    aria-label="Теги"
+                    className="rounded border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                  />
+                  <input
+                    value={draftSummary}
+                    onChange={(e) => setDraftSummary(e.target.value)}
+                    placeholder="Комментарий к правке"
+                    aria-label="Комментарий к ревизии"
+                    className="rounded border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
                 </div>
-                <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-                  <button type="button" onClick={() => setSubTab('view')} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">Отмена</button>
-                  <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800">Сохранить ревизию</button>
+                <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('view')}
+                    className="rounded border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="submit"
+                    className="oplot-accent-btn rounded px-4 py-2 text-xs font-medium"
+                  >
+                    Сохранить версию
+                  </button>
                 </div>
               </form>
             ) : null}
@@ -615,29 +832,52 @@ export function WikiWorkspace({
             ) : null}
 
             {subTab === 'attachments' ? (
-              <AttachmentsTab
-                attachments={pageAttachments}
-                inspectResult={inspectResult}
-                inspectedName={inspectedName}
-                onRealFileUpload={handleRealFileUpload}
-                onRunSample={runSampleMagicCheck}
-              />
+              <div className="py-4">
+                <AttachmentsTab
+                  attachments={pageAttachments}
+                  inspectResult={inspectResult}
+                  inspectedName={inspectedName}
+                  onRealFileUpload={handleRealFileUpload}
+                  onRunSample={runSampleMagicCheck}
+                />
+              </div>
             ) : null}
 
             {subTab === 'audit' ? (
-              <div className="p-6">
+              <div className="py-5">
                 {role === 'guest' || !checkPermission(role, 'audit.read') ? (
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-5 text-sm text-red-900">
-                    <div className="font-semibold">HTTP 403 FORBIDDEN — доступ закрыт</div>
-                    <p className="mt-1 text-xs">Эндпоинт <code className="font-mono">GET /api/v1/audit</code> защищён <code className="font-mono">RequireAdmin</code>. Ваша роль: <strong>{role}</strong>.</p>
+                  <div className="border-l-2 border-red-600 bg-red-50 p-4 text-sm text-red-900">
+                    Доступ к журналу аудита разрешён только администратору.
                   </div>
                 ) : (
                   <AuditSiemPanel
                     auditLogs={auditLogs}
                     contentChanges={contentChanges}
                     siemFormat={siemFormat}
-                    onExportLogged={(format, count) => onRecordAudit({ actor: role, role: auditRole, action: 'audit.export', entityType: 'audit_logs', entityId: format, outcome: 'ok', detail: `Экспортировано ${count} записей (${format === 'cef' ? 'CEF' : 'ECS 8.11'}).` })}
-                    onVerifyLogged={(intact, checkedCount) => onRecordAudit({ actor: role, role: auditRole, action: 'audit.verify', entityType: 'audit_logs', entityId: 'gost_streebog512_chain', outcome: intact ? 'ok' : 'conflict', detail: intact ? `Цепочка ${GOST_HASH_SHORT_LABEL} цела (${checkedCount} записей).` : `Нарушение целостности ${GOST_HASH_SHORT_LABEL}!` })}
+                    onExportLogged={(format, count) =>
+                      onRecordAudit({
+                        actor: role,
+                        role: auditRole,
+                        action: 'audit.export',
+                        entityType: 'audit_logs',
+                        entityId: format,
+                        outcome: 'ok',
+                        detail: `Экспортировано ${count} записей (${format === 'cef' ? 'CEF' : 'ECS 8.11'}).`,
+                      })
+                    }
+                    onVerifyLogged={(intact, checkedCount) =>
+                      onRecordAudit({
+                        actor: role,
+                        role: auditRole,
+                        action: 'audit.verify',
+                        entityType: 'audit_logs',
+                        entityId: 'gost_streebog512_chain',
+                        outcome: intact ? 'ok' : 'conflict',
+                        detail: intact
+                          ? `Цепочка ${GOST_HASH_SHORT_LABEL} цела (${checkedCount} записей).`
+                          : `Нарушение целостности ${GOST_HASH_SHORT_LABEL}!`,
+                      })
+                    }
                   />
                 )}
               </div>

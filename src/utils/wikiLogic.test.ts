@@ -69,6 +69,26 @@ test('parseMarkdownSafe strips XSS payloads and extracts TOC + wiki links', () =
 test('extractWikiLinks deduplicates and normalizes slugs', () => {
   const links = extractWikiLinks('[[Alpha]], [[alpha|Alias]], [[bad/../link]], [[beta/sub]]');
   assert.deepEqual(links, ['alpha', 'beta/sub']);
+  const ignored = extractWikiLinks('Use `[[razdel/slug|Название]]` or ```\n[[code/block]]\n``` and [[real/page]].');
+  assert.deepEqual(ignored, ['real/page']);
+});
+
+test('parseMarkdownSafe tokenizes inline markdown inside table cells and bold spans', () => {
+  const parsed = parseMarkdownSafe([
+    '| Роль | Доступ |',
+    '| --- | --- |',
+    '| **Гость** | Только `public_only` |',
+    '',
+    '1. **Экспортировать пакет `.oplot.json`**',
+  ].join('\n'));
+  const table = parsed.blocks.find((b) => b.kind === 'table');
+  assert.ok(table && table.kind === 'table' && table.rowTokens);
+  assert.equal(table.rowTokens[0][0][0].kind, 'strong');
+  assert.equal(table.rowTokens[0][1][1].kind, 'code');
+  const list = parsed.blocks.find((b) => b.kind === 'list');
+  assert.ok(list && list.kind === 'list');
+  assert.equal(list.items[0][0].kind, 'strong');
+  assert.ok(list.items[0][0].children?.some((c) => c.kind === 'code' && c.value === '.oplot.json'));
 });
 
 test('computeLineDiff produces exact insert/delete lines', () => {

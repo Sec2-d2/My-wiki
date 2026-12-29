@@ -34,6 +34,8 @@ export interface PersistedState {
   auditLogs: AuditLogEntry[];
   contentChanges: ContentChangeEntry[];
   users: ManagedUser[];
+  startPageId: string | null;
+  pageOrder: string[];
   guestVisibility: GuestVisibility;
   requireMfaForAdmins: boolean;
   setupCompleted: boolean;
@@ -64,6 +66,8 @@ export function defaultState(): PersistedState {
     auditLogs: SEED_AUDIT,
     contentChanges: SEED_CONTENT_CHANGES,
     users: SEED_USERS,
+    startPageId: SEED_PAGES[0]?.id ?? null,
+    pageOrder: SEED_PAGES.map((p) => p.id),
     guestVisibility: 'public_only',
     requireMfaForAdmins: true,
     setupCompleted: false,
@@ -73,7 +77,7 @@ export function defaultState(): PersistedState {
     auditRetentionDays: 365,
     siemFormat: 'ecs_json',
     edgeSettings: DEFAULT_EDGE_SETTINGS,
-    visitors: SEED_VISITORS,
+    visitors: [],
     bannedIps: [],
     passwordHashes: {},
     userFullNames: { ...DEFAULT_USER_FULL_NAMES },
@@ -85,18 +89,36 @@ export function defaultState(): PersistedState {
  * - Ensures public_only is the default guest visibility when migrating from v5.
  * - Unlocks setupCompleted if a legacy store had setupCompleted=true with zero password hashes,
  *   preventing permanent lockout after migrating from the pre-password-hash schema.
+ * - Backfills newly introduced seed articles (e.g. security/sso-saml-v2) so wiki links stay valid.
+ * - Normalizes startPageId and pageOrder for admin-configurable article sequencing.
  */
 export function normalizePersistedState(
   parsed: Partial<PersistedState>,
   options: { migratedFromLegacy?: boolean } = {}
 ): PersistedState {
-  const pages: WikiPage[] =
+  let pages: WikiPage[] =
     Array.isArray(parsed.pages) && parsed.pages.length > 0
       ? parsed.pages.map((p) => ({
           ...p,
           visibility: p.visibility ?? 'internal',
         }))
-      : SEED_PAGES;
+      : [...SEED_PAGES];
+
+  const ssoSeed = SEED_PAGES.find((p) => p.slug === 'security/sso-saml-v2');
+  if (ssoSeed && !pages.some((p) => p.slug === 'security/sso-saml-v2')) {
+    pages = [...pages, ssoSeed];
+  }
+
+  const validIds = new Set(pages.map((p) => p.id));
+  const rawOrder = Array.isArray(parsed.pageOrder) ? parsed.pageOrder : [];
+  const filteredOrder = Array.from(new Set(rawOrder.filter((id) => validIds.has(id))));
+  const missingIds = pages.filter((p) => !filteredOrder.includes(p.id)).map((p) => p.id);
+  const pageOrder = [...filteredOrder, ...missingIds];
+
+  const startPageId =
+    typeof parsed.startPageId === 'string' && validIds.has(parsed.startPageId)
+      ? parsed.startPageId
+      : pageOrder[0] ?? null;
 
   const passwordHashes: Record<string, string> =
     parsed.passwordHashes && typeof parsed.passwordHashes === 'object'
@@ -116,6 +138,13 @@ export function normalizePersistedState(
     : parsed.guestVisibility === 'closed'
     ? 'closed'
     : 'public_only';
+
+  // Drop old static seed visitor rows if present so only real detected visits remain
+  const seedVisitorIds = new Set(SEED_VISITORS.map((v) => v.id));
+  const rawVisitors = Array.isArray(parsed.visitors) ? parsed.visitors : [];
+  const realVisitors = rawVisitors.filter(
+    (v) => !(seedVisitorIds.has(v.id) && String(v.eventTime).startsWith('2026-12-28T13:'))
+  );
 
   return {
     pages,
@@ -139,6 +168,8 @@ export function normalizePersistedState(
               : { failedLoginAttempts: 0, lockedUntil: null }),
           }))
         : SEED_USERS,
+    startPageId,
+    pageOrder,
     guestVisibility,
     requireMfaForAdmins:
       typeof parsed.requireMfaForAdmins === 'boolean' ? parsed.requireMfaForAdmins : true,
@@ -152,10 +183,7 @@ export function normalizePersistedState(
     edgeSettings: parsed.edgeSettings
       ? { ...DEFAULT_EDGE_SETTINGS, ...parsed.edgeSettings }
       : DEFAULT_EDGE_SETTINGS,
-    visitors:
-      Array.isArray(parsed.visitors) && parsed.visitors.length > 0
-        ? parsed.visitors
-        : SEED_VISITORS,
+    visitors: realVisitors,
     bannedIps: Array.isArray(parsed.bannedIps) ? parsed.bannedIps : [],
     passwordHashes,
     userFullNames:

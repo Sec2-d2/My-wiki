@@ -1,16 +1,21 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
-import {
-  type BootstrapValidationResult,
-  validateBootstrapCredentials,
-} from '../utils/authGate';
-import { type GuestVisibility, type ManagedUser } from '../utils/wikiLogic';
+import { validateBootstrapCredentials } from '../utils/authGate';
+import { type GuestVisibility } from '../utils/wikiLogic';
+
+export type AuthActionResult =
+  | { ok: true }
+  | { ok: false; error: string; status?: number };
 
 interface AuthGateViewProps {
   setupCompleted: boolean;
   guestVisibility: GuestVisibility;
-  onBootstrapAdmin: (result: Extract<BootstrapValidationResult, { ok: true }>) => void;
-  onLogin: (username: string, password: string) => { ok: true; user: ManagedUser } | { ok: false; error: string };
+  onBootstrapAdmin: (input: {
+    username: string;
+    fullName: string;
+    password: string;
+  }) => Promise<AuthActionResult>;
+  onLogin: (username: string, password: string) => Promise<AuthActionResult>;
   onContinueAsGuest: () => void;
 }
 
@@ -25,34 +30,54 @@ export function AuthGateView({
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
 
     if (!setupCompleted) {
-      const res = validateBootstrapCredentials({
+      const check = validateBootstrapCredentials({
         setupCompleted,
         username,
         fullName,
         password,
       });
+      if (!check.ok) {
+        setError(check.error);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await onBootstrapAdmin({
+          username: check.user.username,
+          fullName: check.fullName,
+          password,
+        });
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        setPassword('');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await onLogin(username, password);
       if (!res.ok) {
         setError(res.error);
         return;
       }
       setPassword('');
-      onBootstrapAdmin(res);
-      return;
+    } finally {
+      setSubmitting(false);
     }
-
-    const res = onLogin(username, password);
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
-    setPassword('');
   };
 
   return (
@@ -93,9 +118,10 @@ export function AuthGateView({
               type="text"
               autoComplete="username"
               value={username}
+              disabled={submitting}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="ivan.petrov"
-              className="oplot-auth-input w-full rounded-lg border px-3.5 py-2.5 text-[15px] focus:outline-none"
+              className="oplot-auth-input w-full rounded-lg border px-3.5 py-2.5 text-[15px] focus:outline-none disabled:opacity-60"
             />
           </div>
 
@@ -109,9 +135,10 @@ export function AuthGateView({
                 type="text"
                 autoComplete="name"
                 value={fullName}
+                disabled={submitting}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Иван Петров"
-                className="oplot-auth-input w-full rounded-lg border px-3.5 py-2.5 text-[15px] focus:outline-none"
+                className="oplot-auth-input w-full rounded-lg border px-3.5 py-2.5 text-[15px] focus:outline-none disabled:opacity-60"
               />
             </div>
           ) : null}
@@ -126,9 +153,10 @@ export function AuthGateView({
                 type={showPassword ? 'text' : 'password'}
                 autoComplete={setupCompleted ? 'current-password' : 'new-password'}
                 value={password}
+                disabled={submitting}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={setupCompleted ? 'Введите пароль' : 'Минимум 10 символов, буквы и цифры'}
-                className="oplot-auth-input w-full rounded-lg border py-2.5 pr-11 pl-3.5 text-[15px] placeholder:text-[12.5px] focus:outline-none sm:placeholder:text-[14.5px]"
+                className="oplot-auth-input w-full rounded-lg border py-2.5 pr-11 pl-3.5 text-[15px] placeholder:text-[12.5px] focus:outline-none disabled:opacity-60 sm:placeholder:text-[14.5px]"
               />
               <button
                 type="button"
@@ -143,10 +171,17 @@ export function AuthGateView({
 
           <button
             type="submit"
-            className="oplot-auth-submit mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-[15px] font-semibold text-white transition-colors"
+            disabled={submitting}
+            className="oplot-auth-submit mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-4 py-3 text-[15px] font-semibold text-white transition-colors disabled:opacity-60"
           >
             <ShieldCheck className="h-4 w-4 shrink-0" />
-            <span>{setupCompleted ? 'Войти' : 'Создать администратора'}</span>
+            <span>
+              {submitting
+                ? 'Проверка…'
+                : setupCompleted
+                ? 'Войти'
+                : 'Создать администратора'}
+            </span>
           </button>
         </form>
 

@@ -364,3 +364,83 @@ export function parseDeviceFromUserAgent(userAgent: string): ParsedDevice {
 
   return { deviceType, osName, browserName };
 }
+
+export function cleanIpAddress(raw: string | undefined | null): string {
+  if (!raw) return '127.0.0.1';
+  const first = raw.split(',')[0]?.trim() ?? '';
+  const stripped = first.startsWith('::ffff:') ? first.slice(7) : first;
+  if (!stripped || stripped.length > 64) return 'unknown';
+  // Allow IPv4, IPv6, and localhost chars only
+  return /^[0-9a-fA-F:.]+$/.test(stripped) ? stripped : 'unknown';
+}
+
+export function isPrivateOrLoopbackIp(ip: string): boolean {
+  const addr = cleanIpAddress(ip).toLowerCase();
+  if (addr === '::1' || addr === '127.0.0.1' || addr.startsWith('127.')) return true;
+  if (addr.startsWith('10.') || addr.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(addr)) return true;
+  if (addr.startsWith('fc') || addr.startsWith('fd') || addr.startsWith('fe80:')) return true;
+  return false;
+}
+
+export function resolveHonestCountryCode(
+  headers: Record<string, string | string[] | undefined>,
+  ipAddr: string
+): string {
+  const candidates = [
+    headers['cf-ipcountry'],
+    headers['x-geoip-country'],
+    headers['x-country-code'],
+  ];
+  for (const val of candidates) {
+    const raw = Array.isArray(val) ? val[0] : val;
+    if (typeof raw !== 'string') continue;
+    const code = normalizeIsoCountry(raw);
+    if (code && code !== 'XX' && code !== 'T1' && code !== 'ZZ') {
+      return code;
+    }
+  }
+  return isPrivateOrLoopbackIp(ipAddr) ? 'LOCAL' : 'XX';
+}
+
+export function sortPagesByOrder<T extends { id: string }>(
+  pages: T[],
+  pageOrder: string[]
+): T[] {
+  if (!Array.isArray(pageOrder) || pageOrder.length === 0) return pages;
+  const rank = new Map<string, number>();
+  pageOrder.forEach((id, idx) => {
+    if (!rank.has(id)) rank.set(id, idx);
+  });
+  return [...pages].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return 0;
+  });
+}
+
+export function resolveStartPage<T extends { id: string }>(
+  visiblePages: T[],
+  startPageId: string | null | undefined
+): T | undefined {
+  if (visiblePages.length === 0) return undefined;
+  if (startPageId) {
+    const match = visiblePages.find((p) => p.id === startPageId);
+    if (match) return match;
+  }
+  return visiblePages[0];
+}
+
+export type WikiLinkStatus = 'accessible' | 'restricted' | 'missing';
+
+export function classifyWikiLink(
+  slug: string,
+  accessibleSlugs: Set<string>,
+  allExistingSlugs: Set<string>
+): WikiLinkStatus {
+  if (accessibleSlugs.has(slug)) return 'accessible';
+  if (allExistingSlugs.has(slug)) return 'restricted';
+  return 'missing';
+}
+

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Code2,
@@ -13,92 +13,237 @@ import {
   X,
 } from 'lucide-react';
 import { ArchitectureView } from './components/ArchitectureView';
-import { AuthGateView } from './components/AuthGateView';
+import { type AuthActionResult, AuthGateView } from './components/AuthGateView';
 import { RustCodeBrowser } from './components/RustCodeBrowser';
 import { SecurityView } from './components/SecurityView';
 import { TransferArticleModal } from './components/TransferArticleModal';
 import { UiCustomizerModal } from './components/UiCustomizerModal';
 import { NewPageModal, WikiWorkspace } from './components/WikiWorkspace';
 import {
-  type BootstrapValidationResult,
   canAccessRedisControl,
   canAccessSecuritySettings,
-  findPasswordHash,
   roleDisplayLabelRu,
-  verifyPasswordStreebog,
 } from './utils/authGate';
-import { type EdgeSecuritySettings } from './utils/edgeSecurity';
+import {
+  DEFAULT_EDGE_SETTINGS,
+  type EdgeSecuritySettings,
+  type VisitorEntry,
+  resolveStartPage,
+  sortPagesByOrder,
+} from './utils/edgeSecurity';
 import { GOST_HASH_SHORT_LABEL } from './utils/gostCrypto';
-import { loadPersistedState, savePersistedState } from './utils/storage';
+import {
+  type MonitorClientInfo,
+  type MonitorMetrics,
+  clearServerVisitors,
+  fetchMonitorClientInfo,
+  fetchMonitorSnapshot,
+  reportMonitorHit,
+  syncMonitorSettings,
+  toggleServerIpBan,
+} from './utils/monitorClient';
+import { LEGACY_STORAGE_KEY_V5, STORAGE_KEY } from './utils/storage';
 import {
   type MalwareScanReport,
   type TransferPackage,
 } from './utils/transferAndScan';
 import {
+  apiAddAttachment,
+  apiBootstrapAdmin,
+  apiCreatePage,
+  apiCreateUser,
+  apiDeletePage,
+  apiImportLocalPagesBulk,
+  apiImportPage,
+  apiLogin,
+  apiLogout,
+  apiMovePage,
+  apiRecordAudit,
+  apiRevokeUserSessions,
+  apiSimulateLockout,
+  apiUpdatePage,
+  apiUpdatePageVisibility,
+  apiUpdateSettings,
+  apiUpdateUser,
+  fetchWikiBootstrap,
+} from './utils/wikiApiClient';
+import {
   type AttachmentItem,
   type AuditLogEntry,
+  type ContentChangeEntry,
   type EffectiveViewerRole,
   type GuestVisibility,
   type ManagedUser,
   type PageRevision,
+  type PageVisibility,
   type SiemFormat,
   UI_PREFS_STORAGE_KEY,
   type UiPreferences,
   type UserRole,
   type WikiPage,
-  appendChainedAuditEntry,
-  buildContentChangeEntry,
-  canChangeAdminStatus,
-  evaluateLoginLockout,
+  canViewPage,
   loadUiPreferences,
 } from './utils/wikiLogic';
+import type { BootstrapPayload } from './utils/wikiPersistence';
 
 type TopTab = 'wiki' | 'security' | 'architecture' | 'code';
 
-const SESSION_STORAGE_KEY = 'oplot_wiki_session_uid_v1';
-
-function loadSessionUserId(): string | null {
-  try {
-    return sessionStorage.getItem(SESSION_STORAGE_KEY);
-  } catch {
-    return null;
-  }
+interface ClientWikiState {
+  setupCompleted: boolean;
+  envAdminConfigured: boolean;
+  currentUser: ManagedUser | null;
+  currentUserFullName: string | null;
+  pages: WikiPage[];
+  revisions: PageRevision[];
+  attachments: AttachmentItem[];
+  auditLogs: AuditLogEntry[];
+  contentChanges: ContentChangeEntry[];
+  users: ManagedUser[];
+  userFullNames: Record<string, string>;
+  startPageId: string | null;
+  pageOrder: string[];
+  guestVisibility: GuestVisibility;
+  requireMfaForAdmins: boolean;
+  ssoEnabled: boolean;
+  maxFailedLogins: number;
+  lockoutMinutes: number;
+  auditRetentionDays: number;
+  siemFormat: SiemFormat;
 }
 
-function saveSessionUserId(userId: string | null): void {
+const EMPTY_WIKI_STATE: ClientWikiState = {
+  setupCompleted: true,
+  envAdminConfigured: false,
+  currentUser: null,
+  currentUserFullName: null,
+  pages: [],
+  revisions: [],
+  attachments: [],
+  auditLogs: [],
+  contentChanges: [],
+  users: [],
+  userFullNames: {},
+  startPageId: null,
+  pageOrder: [],
+  guestVisibility: 'public_only',
+  requireMfaForAdmins: true,
+  ssoEnabled: false,
+  maxFailedLogins: 5,
+  lockoutMinutes: 15,
+  auditRetentionDays: 365,
+  siemFormat: 'ecs_json',
+};
+
+function payloadToState(payload: BootstrapPayload): ClientWikiState {
+  return {
+    setupCompleted: payload.setupCompleted,
+    envAdminConfigured: payload.envAdminConfigured,
+    currentUser: payload.currentUser,
+    currentUserFullName: payload.currentUserFullName,
+    pages: payload.pages,
+    revisions: payload.revisions,
+    attachments: payload.attachments,
+    auditLogs: payload.auditLogs,
+    contentChanges: payload.contentChanges,
+    users: payload.users,
+    userFullNames: payload.userFullNames,
+    startPageId: payload.startPageId,
+    pageOrder: payload.pageOrder,
+    guestVisibility: payload.guestVisibility,
+    requireMfaForAdmins: payload.requireMfaForAdmins,
+    ssoEnabled: payload.ssoEnabled,
+    maxFailedLogins: payload.maxFailedLogins,
+    lockoutMinutes: payload.lockoutMinutes,
+    auditRetentionDays: payload.auditRetentionDays,
+    siemFormat: payload.siemFormat,
+  };
+}
+
+function readLegacyLocalPages(serverPages: WikiPage[]): WikiPage[] {
   try {
-    if (userId) {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, userId);
-    } else {
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    }
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY_V5);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { pages?: unknown };
+    if (!Array.isArray(parsed.pages)) return [];
+    const serverBySlug = new Map(serverPages.map((p) => [p.slug, p]));
+    return parsed.pages.filter((item): item is WikiPage => {
+      if (!item || typeof item !== 'object') return false;
+      const p = item as WikiPage;
+      if (p.deletedAt || typeof p.slug !== 'string' || typeof p.bodyMd !== 'string') return false;
+      const onServer = serverBySlug.get(p.slug);
+      return !onServer || onServer.bodyMd !== p.bodyMd || onServer.title !== p.title;
+    });
   } catch {
-    // Ignore sessionStorage errors
+    return [];
   }
 }
 
 export function App() {
-  const [persisted, setPersisted] = useState(() => loadPersistedState());
+  const [wiki, setWiki] = useState<ClientWikiState>(EMPTY_WIKI_STATE);
+  const [bootLoading, setBootLoading] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPreferences());
-  const [currentUserId, setCurrentUserId] = useState<string | null>(() => loadSessionUserId());
   const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [activeTab, setActiveTab] = useState<TopTab>('wiki');
   const [redisOnline, setRedisOnline] = useState(true);
-  const [activePageId, setActivePageId] = useState<string>(
-    () =>
-      persisted.pages.find((p) => p.deletedAt === null && p.slug === 'architecture/overview')?.id ??
-      persisted.pages.find((p) => p.deletedAt === null)?.id ??
-      'p-home'
-  );
+  const [activePageId, setActivePageId] = useState<string>('');
+  const [edgeSettings, setEdgeSettings] = useState<EdgeSecuritySettings>(DEFAULT_EDGE_SETTINGS);
+  const [clientInfo, setClientInfo] = useState<MonitorClientInfo | null>(null);
+  const [liveVisitors, setLiveVisitors] = useState<VisitorEntry[]>([]);
+  const [liveBannedIps, setLiveBannedIps] = useState<string[]>([]);
+  const [monitorMetrics, setMonitorMetrics] = useState<MonitorMetrics | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [autoRefreshMonitor, setAutoRefreshMonitor] = useState(true);
   const [showNewPage, setShowNewPage] = useState(false);
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [transferPage, setTransferPage] = useState<WikiPage | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
 
-  useEffect(() => {
-    savePersistedState(persisted);
-  }, [persisted]);
+  const notify = useCallback(
+    (text: string, kind: 'ok' | 'warn' = 'ok') => setToast({ kind, text }),
+    []
+  );
+
+  const selectStartPageFromPayload = useCallback((payload: BootstrapPayload) => {
+    const role: EffectiveViewerRole = payload.currentUser?.role ?? 'guest';
+    const ordered = sortPagesByOrder(
+      payload.pages.filter(
+        (p) => p.deletedAt === null && canViewPage(role, p.visibility, payload.guestVisibility)
+      ),
+      payload.pageOrder
+    );
+    const chosen = resolveStartPage(ordered, payload.startPageId)?.id ?? ordered[0]?.id ?? '';
+    setActivePageId((prev) => (prev && ordered.some((p) => p.id === prev) ? prev : chosen));
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    setBootLoading(true);
+    setBootError(null);
+    const res = await fetchWikiBootstrap();
+    if (res.ok) {
+      setWiki(payloadToState(res.data));
+      selectStartPageFromPayload(res.data);
+      setBootLoading(false);
+      return res.data;
+    }
+    setBootError(res.error);
+    setBootLoading(false);
+    return null;
+  }, [selectStartPageFromPayload]);
+
+  const refreshMonitor = useCallback(async () => {
+    const snap = await fetchMonitorSnapshot();
+    if (snap) {
+      setLiveConnected(true);
+      setLiveVisitors(snap.visitors);
+      setLiveBannedIps(snap.bannedIps);
+      setMonitorMetrics(snap.metrics);
+      setEdgeSettings(snap.settings);
+    } else {
+      setLiveConnected(false);
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -114,225 +259,145 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const currentUser = useMemo(() => {
-    if (!currentUserId) return null;
-    const found = persisted.users.find((u) => u.id === currentUserId);
-    if (!found || !found.isActive) return null;
-    return found;
-  }, [currentUserId, persisted.users]);
+  // Hydrate wiki state from server on initial load (single source of truth across all devices)
+  useEffect(() => {
+    let active = true;
+    void loadBootstrap().then((payload) => {
+      if (!active) return;
+      if (payload?.currentUser?.role === 'admin') {
+        void refreshMonitor();
+      }
+    });
+    void fetchMonitorClientInfo().then((info) => {
+      if (active) setClientInfo(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadBootstrap, refreshMonitor]);
 
+  const currentUser = wiki.currentUser;
   const role: EffectiveViewerRole = currentUser?.role ?? 'guest';
   const isAdmin = canAccessSecuritySettings(role);
   const activeActor = currentUser?.username ?? 'anonymous';
-  const actorRole: UserRole = currentUser?.role ?? 'reader';
   const displayName = currentUser
-    ? persisted.userFullNames[currentUser.username] ?? currentUser.username
+    ? wiki.currentUserFullName ?? wiki.userFullNames[currentUser.username] ?? currentUser.username
     : 'Гость';
 
-  // Drop active security tab immediately if the user is not an administrator
+  // Poll live visitor feed while admin inspects the monitoring console
   useEffect(() => {
-    if (!isAdmin && activeTab === 'security') {
+    if (!isAdmin || activeTab !== 'security' || !autoRefreshMonitor) return;
+    void refreshMonitor();
+    const timer = window.setInterval(() => {
+      void refreshMonitor();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isAdmin, activeTab, autoRefreshMonitor, refreshMonitor]);
+
+  // Drop admin-only tabs immediately if the user is not an administrator
+  useEffect(() => {
+    if (!isAdmin && activeTab !== 'wiki') {
       setActiveTab('wiki');
     }
   }, [isAdmin, activeTab]);
 
-  // Default start screen is the public wiki workspace; login form opens from the menu
+  const legacyLocalPages = useMemo(
+    () => (isAdmin && !bootLoading ? readLegacyLocalPages(wiki.pages) : []),
+    [isAdmin, bootLoading, wiki.pages]
+  );
+
   const isAuthGateVisible = showAuthScreen;
 
   const sections = useMemo(() => {
     const uniq = new Set<string>(['architecture', 'security', 'guides', 'operations', 'general']);
-    for (const p of persisted.pages) {
+    for (const p of wiki.pages) {
       if (p.deletedAt === null) uniq.add(p.section);
     }
     return [...uniq].sort();
-  }, [persisted.pages]);
+  }, [wiki.pages]);
 
   const existingSlugs = useMemo(
-    () => new Set(persisted.pages.filter((p) => p.deletedAt === null).map((p) => p.slug)),
-    [persisted.pages]
+    () => new Set(wiki.pages.filter((p) => p.deletedAt === null).map((p) => p.slug)),
+    [wiki.pages]
   );
 
-  const notify = (text: string, kind: 'ok' | 'warn' = 'ok') => setToast({ kind, text });
-
   const handleRecordAudit = (entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) => {
-    setPersisted((prev) => ({
-      ...prev,
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, entry),
-    }));
+    if (!currentUser) return;
+    void apiRecordAudit({
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      outcome: entry.outcome,
+      detail: entry.detail,
+    }).then((res) => {
+      if (res.ok && isAdmin) {
+        setWiki((prev) => ({
+          ...prev,
+          auditLogs: [res.data.auditEntry, ...prev.auditLogs],
+        }));
+      }
+    });
   };
 
-  const handleBootstrapFromGate = (
-    res: Extract<BootstrapValidationResult, { ok: true }>
-  ) => {
-    setPersisted((prev) => ({
-      ...prev,
-      setupCompleted: true,
-      users: [
-        res.user,
-        ...prev.users.filter((u) => u.username.toLowerCase() !== res.user.username.toLowerCase()),
-      ],
-      passwordHashes: {
-        ...prev.passwordHashes,
-        [res.user.username]: res.passwordHash,
-      },
-      userFullNames: {
-        ...prev.userFullNames,
-        [res.user.username]: res.fullName,
-      },
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: res.user.username,
-        role: 'admin',
-        action: 'setup.admin_bootstrap',
-        entityType: 'user',
-        entityId: res.user.username,
-        outcome: 'ok',
-        detail: `Создан первый администратор (${res.fullName}); форма первичной настройки заблокирована`,
-      }),
-    }));
-    saveSessionUserId(res.user.id);
-    setCurrentUserId(res.user.id);
+  const handleBootstrapFromGate = async (input: {
+    username: string;
+    fullName: string;
+    password: string;
+  }): Promise<AuthActionResult> => {
+    const res = await apiBootstrapAdmin(input);
+    if (!res.ok) {
+      if (res.status === 409) {
+        setWiki((prev) => ({ ...prev, setupCompleted: true }));
+      }
+      return { ok: false, error: res.error, status: res.status };
+    }
+    setWiki(payloadToState(res.data.bootstrap));
+    selectStartPageFromPayload(res.data.bootstrap);
     setShowAuthScreen(false);
     setActiveTab('wiki');
-    notify(`Администратор ${res.fullName} создан. Форма настройки заблокирована.`);
+    void refreshMonitor();
+    notify(`Администратор ${res.data.fullName} создан. Форма настройки заблокирована для всех устройств.`);
+    return { ok: true };
   };
 
-  const handleLogin = (
-    rawUsername: string,
-    password: string
-  ): { ok: true; user: ManagedUser } | { ok: false; error: string } => {
-    const username = rawUsername.trim().toLowerCase();
-    if (!username || !password) {
-      return { ok: false, error: 'Введите логин и пароль.' };
+  const handleLogin = async (username: string, password: string): Promise<AuthActionResult> => {
+    const res = await apiLogin({ username, password });
+    if (!res.ok) {
+      return { ok: false, error: res.error, status: res.status };
     }
-    const target = persisted.users.find((u) => u.username.toLowerCase() === username);
-    if (!target) {
-      handleRecordAudit({
-        actor: username,
-        role: 'reader',
-        action: 'auth.login_failed',
-        entityType: 'user',
-        entityId: username,
-        outcome: 'denied',
-        detail: 'HTTP 401: пользователь не найден',
-      });
-      return { ok: false, error: 'Неверный логин или пароль.' };
+    setWiki(payloadToState(res.data.bootstrap));
+    selectStartPageFromPayload(res.data.bootstrap);
+    setShowAuthScreen(false);
+    setActiveTab('wiki');
+    if (res.data.user.role === 'admin') {
+      void refreshMonitor();
     }
-    if (!target.isActive) {
-      handleRecordAudit({
-        actor: target.username,
-        role: target.role,
-        action: 'auth.login_denied_inactive',
-        entityType: 'user',
-        entityId: target.username,
-        outcome: 'denied',
-        detail: 'HTTP 403: учётная запись деактивирована',
-      });
-      return { ok: false, error: 'Учётная запись заблокирована администратором.' };
-    }
-    const nowMs = Date.now();
-    if (target.lockedUntil && Date.parse(target.lockedUntil) > nowMs) {
-      return {
-        ok: false,
-        error: `Учётная запись временно заблокирована после серии ошибок входа (HTTP 423).`,
-      };
-    }
-    const storedHash = findPasswordHash(persisted.passwordHashes, target.username);
-    if (!storedHash) {
-      handleRecordAudit({
-        actor: target.username,
-        role: target.role,
-        action: 'auth.login_failed',
-        entityType: 'user',
-        entityId: target.username,
-        outcome: 'denied',
-        detail: 'HTTP 401: для учётной записи не задан хеш пароля',
-      });
-      return {
-        ok: false,
-        error:
-          'Для этой учётной записи не задан пароль. Создайте пользователя с паролем от имени администратора.',
-      };
-    }
-    const verified = verifyPasswordStreebog(password, storedHash);
-    if (!verified) {
-      const lock = evaluateLoginLockout({
-        currentAttempts: target.failedLoginAttempts ?? 0,
-        lockedUntilMs: target.lockedUntil ? Date.parse(target.lockedUntil) : null,
-        nowMs,
-        maxAttempts: persisted.maxFailedLogins,
-        lockoutMinutes: persisted.lockoutMinutes,
-      });
-      setPersisted((prev) => ({
+    notify(`Вы вошли как ${res.data.fullName}`);
+    return { ok: true };
+  };
+
+  const handleLogout = async () => {
+    const res = await apiLogout();
+    if (res.ok) {
+      setWiki(payloadToState(res.data.bootstrap));
+      selectStartPageFromPayload(res.data.bootstrap);
+    } else {
+      setWiki((prev) => ({
         ...prev,
-        users: prev.users.map((u) =>
-          u.id === target.id
-            ? {
-                ...u,
-                failedLoginAttempts: lock.attempts,
-                lockedUntil: lock.lockedUntilMs ? new Date(lock.lockedUntilMs).toISOString() : null,
-              }
-            : u
-        ),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: target.username,
-          role: target.role,
-          action: lock.locked ? 'auth.lockout' : 'auth.login_failed',
-          entityType: 'user',
-          entityId: target.username,
-          outcome: 'denied',
-          detail: lock.locked
-            ? `HTTP 423: блокировка на ${persisted.lockoutMinutes} мин`
-            : `HTTP 401: неверный пароль (${lock.attempts}/${persisted.maxFailedLogins})`,
-        }),
+        currentUser: null,
+        currentUserFullName: null,
+        auditLogs: [],
+        users: [],
       }));
-      return {
-        ok: false,
-        error: lock.locked
-          ? `Слишком много ошибок входа: аккаунт заблокирован на ${persisted.lockoutMinutes} мин (HTTP 423).`
-          : 'Неверный логин или пароль.',
-      };
     }
-
-    setPersisted((prev) => ({
-      ...prev,
-      users: prev.users.map((u) =>
-        u.id === target.id ? { ...u, failedLoginAttempts: 0, lockedUntil: null } : u
-      ),
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: target.username,
-        role: target.role,
-        action: 'auth.login',
-        entityType: 'user',
-        entityId: target.username,
-        outcome: 'ok',
-        detail: `Успешный вход (роль: ${target.role})`,
-      }),
-    }));
-    saveSessionUserId(target.id);
-    setCurrentUserId(target.id);
-    setShowAuthScreen(false);
-    setActiveTab('wiki');
-    notify(`Вы вошли как ${persisted.userFullNames[target.username] ?? target.username}`);
-    return { ok: true, user: target };
-  };
-
-  const handleLogout = () => {
-    if (currentUser) {
-      handleRecordAudit({
-        actor: currentUser.username,
-        role: currentUser.role,
-        action: 'auth.logout',
-        entityType: 'user',
-        entityId: currentUser.username,
-        outcome: 'ok',
-        detail: 'Выход из системы; сессия завершена',
-      });
-    }
-    saveSessionUserId(null);
-    setCurrentUserId(null);
+    setLiveVisitors([]);
+    setLiveBannedIps([]);
+    setMonitorMetrics(null);
+    setLiveConnected(false);
     setShowAuthScreen(false);
     setActiveTab('wiki');
     setMobileMenuOpen(false);
+    void reportMonitorHit('/auth/logout', 'POST');
   };
 
   const handleContinueAsGuest = () => {
@@ -340,210 +405,148 @@ export function App() {
     setActiveTab('wiki');
   };
 
-  const handleUpdatePage = (updated: WikiPage, summary: string, revision: PageRevision) => {
-    if (role !== 'editor' && role !== 'admin') return;
-    setPersisted((prev) => {
-      const oldPage = prev.pages.find((p) => p.id === updated.id);
-      const changeEntry = buildContentChangeEntry(prev.contentChanges, {
-        pageId: updated.id,
-        pageSlug: updated.slug,
-        pageTitle: updated.title,
-        fromVersion: oldPage?.version ?? null,
-        toVersion: updated.version,
-        actor: activeActor,
-        role: actorRole,
-        changeType: summary.toLowerCase().includes('откат') ? 'rollback' : 'update',
-        summary,
-        bodyBefore: oldPage?.bodyMd ?? null,
-        bodyAfter: updated.bodyMd,
-        visibilityBefore: oldPage?.visibility ?? null,
-        visibilityAfter: updated.visibility,
+  const handleSelectPageWithTracking = (pageId: string) => {
+    setActivePageId(pageId);
+    const page = wiki.pages.find((p) => p.id === pageId);
+    if (page) {
+      void reportMonitorHit(`/pages/${page.slug}`, 'GET').then((res) => {
+        if (res.ok && res.entry && isAdmin) {
+          setLiveVisitors((prev) => [res.entry!, ...prev].slice(0, 500));
+        }
       });
-      return {
+    }
+  };
+
+  const handleUpdatePage = (updated: WikiPage, summary: string, _revision: PageRevision) => {
+    if (role !== 'editor' && role !== 'admin') return;
+    const oldPage = wiki.pages.find((p) => p.id === updated.id);
+    const expectedVersion = oldPage?.version ?? Math.max(1, updated.version - 1);
+    void apiUpdatePage(updated.id, {
+      expectedVersion,
+      title: updated.title,
+      bodyMd: updated.bodyMd,
+      visibility: updated.visibility,
+      tags: updated.tags,
+      summary,
+    }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        if (res.status === 409) {
+          void loadBootstrap();
+        }
+        return;
+      }
+      setWiki((prev) => ({
         ...prev,
-        pages: prev.pages.map((p) => (p.id === updated.id ? updated : p)),
-        revisions: [revision, ...prev.revisions],
-        contentChanges: [changeEntry, ...prev.contentChanges].slice(0, 150),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: 'page.update',
-          entityType: 'page',
-          entityId: updated.slug,
-          outcome: 'ok',
-          detail: `v${oldPage?.version ?? 1} → v${updated.version}: ${summary}`,
-        }),
-      };
+        pages: prev.pages.map((p) => (p.id === res.data.page.id ? res.data.page : p)),
+        revisions: [res.data.revision, ...prev.revisions],
+        contentChanges: [res.data.contentChange, ...prev.contentChanges].slice(0, 150),
+        auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+      }));
+      notify(`Статья «${res.data.page.title}» сохранена на сервере (v${res.data.page.version})`);
     });
-    notify(`Статья «${updated.title}» сохранена (v${updated.version})`);
   };
 
   const handleCreatePage = (newPage: WikiPage) => {
     if (role !== 'editor' && role !== 'admin') return;
-    setPersisted((prev) => {
-      const rev: PageRevision = {
-        id: `rev-${Date.now()}`,
-        pageId: newPage.id,
-        version: 1,
-        title: newPage.title,
-        bodyMd: newPage.bodyMd,
-        summary: 'Первоначальное создание статьи',
-        author: activeActor,
-        createdAt: newPage.updatedAt,
-      };
-      const changeEntry = buildContentChangeEntry(prev.contentChanges, {
-        pageId: newPage.id,
-        pageSlug: newPage.slug,
-        pageTitle: newPage.title,
-        fromVersion: null,
-        toVersion: 1,
-        actor: activeActor,
-        role: actorRole,
-        changeType: 'create',
-        summary: 'Создание новой статьи',
-        bodyBefore: null,
-        bodyAfter: newPage.bodyMd,
-        visibilityBefore: null,
-        visibilityAfter: newPage.visibility,
-      });
-      return {
+    void apiCreatePage({
+      slug: newPage.slug,
+      title: newPage.title,
+      section: newPage.section,
+      visibility: newPage.visibility,
+      tags: newPage.tags,
+      bodyMd: newPage.bodyMd,
+      parentId: newPage.parentId,
+    }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => ({
         ...prev,
-        pages: [...prev.pages, newPage],
-        revisions: [rev, ...prev.revisions],
-        contentChanges: [changeEntry, ...prev.contentChanges].slice(0, 150),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: 'page.create',
-          entityType: 'page',
-          entityId: newPage.slug,
-          outcome: 'ok',
-          detail: `Создана статья (visibility=${newPage.visibility})`,
-        }),
-      };
+        pages: [...prev.pages, res.data.page],
+        pageOrder: [...prev.pageOrder, res.data.page.id],
+        revisions: [res.data.revision, ...prev.revisions],
+        contentChanges: [res.data.contentChange, ...prev.contentChanges].slice(0, 150),
+        auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+      }));
+      setActivePageId(res.data.page.id);
+      setActiveTab('wiki');
+      notify(`Создана статья «${res.data.page.title}»`);
     });
-    setActivePageId(newPage.id);
-    setActiveTab('wiki');
-    notify(`Создана статья «${newPage.title}»`);
   };
 
   const handleSoftDelete = (page: WikiPage) => {
     if (role !== 'editor' && role !== 'admin') return;
-    const now = new Date().toISOString();
-    setPersisted((prev) => {
-      const changeEntry = buildContentChangeEntry(prev.contentChanges, {
-        pageId: page.id,
-        pageSlug: page.slug,
-        pageTitle: page.title,
-        fromVersion: page.version,
-        toVersion: page.version,
-        actor: activeActor,
-        role: actorRole,
-        changeType: 'soft_delete',
-        summary: 'Мягкое удаление страницы (deleted_at)',
-        bodyBefore: page.bodyMd,
-        bodyAfter: '',
-        visibilityBefore: page.visibility,
-        visibilityAfter: null,
+    void apiDeletePage(page.id).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => {
+        const nextPages = prev.pages.filter((p) => p.id !== page.id);
+        return {
+          ...prev,
+          pages: nextPages,
+          contentChanges: [res.data.contentChange, ...prev.contentChanges].slice(0, 150),
+          auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+        };
       });
-      return {
-        ...prev,
-        pages: prev.pages.map((p) => (p.id === page.id ? { ...p, deletedAt: now } : p)),
-        contentChanges: [changeEntry, ...prev.contentChanges].slice(0, 150),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: 'page.soft_delete',
-          entityType: 'page',
-          entityId: page.slug,
-          outcome: 'ok',
-          detail: `Мягкое удаление страницы v${page.version}`,
-        }),
-      };
+      const fallback = wiki.pages.find((p) => p.deletedAt === null && p.id !== page.id);
+      if (fallback) setActivePageId(fallback.id);
+      notify(`Страница «${page.title}» перенесена в корзину`, 'warn');
     });
-    const fallback = persisted.pages.find((p) => p.deletedAt === null && p.id !== page.id);
-    if (fallback) setActivePageId(fallback.id);
-    notify(`Страница «${page.title}» перенесена в корзину`, 'warn');
   };
 
   const handleAddAttachment = (item: AttachmentItem) => {
     if (role !== 'editor' && role !== 'admin') return;
-    setPersisted((prev) => ({
-      ...prev,
-      attachments: [item, ...prev.attachments],
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: 'attachment.upload',
-        entityType: 'attachment',
-        entityId: item.originalName,
-        outcome: 'ok',
-        detail: `Загружен файл (${item.detectedMime}, ${item.sizeBytes} B, magic verified)`,
-      }),
-    }));
-    notify(`Вложение «${item.originalName}» прошло проверку magic bytes`);
+    void apiAddAttachment({
+      id: item.id,
+      pageId: item.pageId,
+      originalName: item.originalName,
+      detectedMime: item.detectedMime,
+      sizeBytes: item.sizeBytes,
+      sha256Short: item.sha256Short,
+    }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => ({
+        ...prev,
+        attachments: [res.data.attachment, ...prev.attachments],
+        auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+      }));
+      notify(`Вложение «${res.data.attachment.originalName}» прошло проверку magic bytes`);
+    });
   };
 
   const handleMoveSection = (nextSection: string, nextSlug: string, report: MalwareScanReport) => {
     if (!transferPage || (role !== 'editor' && role !== 'admin')) return;
-    const now = new Date().toISOString();
-    setPersisted((prev) => {
-      const updated: WikiPage = {
-        ...transferPage,
-        section: nextSection,
-        slug: nextSlug,
-        version: transferPage.version + 1,
-        updatedBy: activeActor,
-        updatedAt: now,
-      };
-      const rev: PageRevision = {
-        id: `rev-${Date.now()}`,
-        pageId: transferPage.id,
-        version: updated.version,
-        title: updated.title,
-        bodyMd: updated.bodyMd,
-        summary: `Перенос в раздел ${nextSection} (${nextSlug}) после антивирусной проверки`,
-        author: activeActor,
-        createdAt: now,
-      };
-      const changeEntry = buildContentChangeEntry(prev.contentChanges, {
-        pageId: updated.id,
-        pageSlug: updated.slug,
-        pageTitle: updated.title,
-        fromVersion: transferPage.version,
-        toVersion: updated.version,
-        actor: activeActor,
-        role: actorRole,
-        changeType: 'transfer_move',
-        summary: `Перенос ${transferPage.slug} → ${nextSlug} (${GOST_HASH_SHORT_LABEL})`,
-        bodyBefore: transferPage.bodyMd,
-        bodyAfter: updated.bodyMd,
-        visibilityBefore: transferPage.visibility,
-        visibilityAfter: updated.visibility,
-      });
-      return {
+    void apiMovePage(transferPage.id, {
+      nextSection,
+      nextSlug,
+      engine: report.engine,
+    }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => ({
         ...prev,
-        pages: prev.pages.map((p) => (p.id === updated.id ? updated : p)),
-        revisions: [rev, ...prev.revisions],
-        contentChanges: [changeEntry, ...prev.contentChanges].slice(0, 150),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: 'page.transfer.move',
-          entityType: 'page',
-          entityId: nextSlug,
-          outcome: 'ok',
-          detail: `Перенос из ${transferPage.slug}; скан ${report.engine}: угроз 0`,
-        }),
-      };
+        pages: prev.pages.map((p) => (p.id === res.data.page.id ? res.data.page : p)),
+        revisions: [res.data.revision, ...prev.revisions],
+        contentChanges: [res.data.contentChange, ...prev.contentChanges].slice(0, 150),
+        auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+      }));
+      notify(`Статья перенесена в ${nextSection} (${nextSlug})`);
     });
-    notify(`Статья перенесена в ${nextSection} (${nextSlug})`);
   };
 
   const handleExportSuccess = (pkg: TransferPackage, report: MalwareScanReport) => {
     handleRecordAudit({
       actor: activeActor,
-      role: actorRole,
+      role: currentUser?.role ?? 'reader',
       action: 'page.transfer.export',
       entityType: 'page',
       entityId: pkg.article.slug,
@@ -555,68 +558,33 @@ export function App() {
 
   const handleImportPackage = (pkg: TransferPackage, report: MalwareScanReport) => {
     if (role !== 'editor' && role !== 'admin') return;
-    const now = new Date().toISOString();
-    const id = `p-imp-${Date.now()}`;
-    const importedPage: WikiPage = {
-      id,
-      parentId: null,
+    void apiImportPage({
       slug: pkg.article.slug,
       title: pkg.article.title,
       section: pkg.article.section,
       visibility: pkg.article.visibility,
       tags: pkg.article.tags,
       bodyMd: pkg.article.bodyMd,
-      version: 1,
-      viewCount: 1,
-      updatedBy: activeActor,
-      updatedAt: now,
-      deletedAt: null,
-    };
-    setPersisted((prev) => {
-      const rev: PageRevision = {
-        id: `rev-${Date.now()}`,
-        pageId: id,
-        version: 1,
-        title: importedPage.title,
-        bodyMd: importedPage.bodyMd,
-        summary: `Импорт из проверенного пакета ${pkg.format}`,
-        author: activeActor,
-        createdAt: now,
-      };
-      const changeEntry = buildContentChangeEntry(prev.contentChanges, {
-        pageId: id,
-        pageSlug: importedPage.slug,
-        pageTitle: importedPage.title,
-        fromVersion: null,
-        toVersion: 1,
-        actor: activeActor,
-        role: actorRole,
-        changeType: 'transfer_import',
-        summary: `Импорт пакета (${GOST_HASH_SHORT_LABEL}: ${pkg.packageDigest.slice(0, 16)}…)`,
-        bodyBefore: null,
-        bodyAfter: importedPage.bodyMd,
-        visibilityBefore: null,
-        visibilityAfter: importedPage.visibility,
-      });
-      return {
+      format: pkg.format,
+      packageDigest: pkg.packageDigest,
+      engine: report.engine,
+    }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => ({
         ...prev,
-        pages: [...prev.pages, importedPage],
-        revisions: [rev, ...prev.revisions],
-        contentChanges: [changeEntry, ...prev.contentChanges].slice(0, 150),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: 'page.transfer.import',
-          entityType: 'page',
-          entityId: importedPage.slug,
-          outcome: 'ok',
-          detail: `Импорт подтверждён; ${report.engine}: clean`,
-        }),
-      };
+        pages: [...prev.pages, res.data.page],
+        pageOrder: [...prev.pageOrder, res.data.page.id],
+        revisions: [res.data.revision, ...prev.revisions],
+        contentChanges: [res.data.contentChange, ...prev.contentChanges].slice(0, 150),
+        auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+      }));
+      setActivePageId(res.data.page.id);
+      setTransferPage(null);
+      notify(`Статья «${res.data.page.title}» импортирована после проверки`);
     });
-    setActivePageId(id);
-    setTransferPage(null);
-    notify(`Статья «${importedPage.title}» импортирована после проверки`);
   };
 
   const handleMalwareBlocked = (
@@ -626,7 +594,7 @@ export function App() {
   ) => {
     handleRecordAudit({
       actor: activeActor,
-      role: actorRole,
+      role: currentUser?.role ?? 'reader',
       action: `page.transfer.blocked_${direction}`,
       entityType: 'page',
       entityId: slug,
@@ -636,191 +604,85 @@ export function App() {
     notify(`Перенос заблокирован: найдено угроз (${report.findings.length})`, 'warn');
   };
 
-  // Admin-only mutation guards for all security settings
-  const requireAdmin = (): { ok: false; error: string } | null => {
-    if (!isAdmin) {
-      return { ok: false, error: 'HTTP 403 Forbidden: настройки безопасности доступны только администратору.' };
-    }
-    return null;
-  };
-
-  const handleClaimFirstAdmin = (adminUser: ManagedUser, passwordHash?: string) => {
-    if (persisted.setupCompleted) return;
-    setPersisted((prev) => ({
+  // Admin-only server-backed actions
+  const handleCreateUser = async (input: {
+    username: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    authProvider?: 'local' | 'oidc';
+  }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const res = await apiCreateUser(input);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki((prev) => ({
       ...prev,
-      setupCompleted: true,
-      users: [adminUser, ...prev.users.filter((u) => u.username.toLowerCase() !== adminUser.username.toLowerCase())],
-      passwordHashes: passwordHash
-        ? { ...prev.passwordHashes, [adminUser.username]: passwordHash }
-        : prev.passwordHashes,
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: adminUser.username,
-        role: 'admin',
-        action: 'setup.admin_bootstrap',
-        entityType: 'user',
-        entityId: adminUser.username,
-        outcome: 'ok',
-        detail: 'Атомарное создание первого администратора (setup_completed=true)',
-      }),
-    }));
-    notify(`Создан первый администратор ${adminUser.username}`);
-  };
-
-  const handleCreateUser = (
-    newUser: ManagedUser,
-    passwordHash?: string
-  ): { ok: true } | { ok: false; error: string } => {
-    const denied = requireAdmin();
-    if (denied) return denied;
-    if (
-      persisted.users.some(
-        (u) =>
-          u.username.toLowerCase() === newUser.username.toLowerCase() ||
-          u.email.toLowerCase() === newUser.email.toLowerCase()
-      )
-    ) {
-      return { ok: false, error: 'Пользователь с таким логином или email уже существует.' };
-    }
-    setPersisted((prev) => ({
-      ...prev,
-      users: [...prev.users, newUser],
-      passwordHashes: passwordHash
-        ? { ...prev.passwordHashes, [newUser.username]: passwordHash }
-        : prev.passwordHashes,
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: 'user.create',
-        entityType: 'user',
-        entityId: newUser.username,
-        outcome: 'ok',
-        detail: `Создан пользователь с ролью ${newUser.role}`,
-      }),
+      users: [...prev.users, res.data.user],
+      auditLogs: [res.data.auditEntry, ...prev.auditLogs],
     }));
     return { ok: true };
   };
 
-  const handleUpdateUserRole = (
+  const handleUpdateUserRole = async (
     userId: string,
     nextRole: UserRole
-  ): { ok: true } | { ok: false; error: string } => {
-    const denied = requireAdmin();
-    if (denied) return denied;
-    const target = persisted.users.find((u) => u.id === userId);
-    if (!target) return { ok: false, error: 'Пользователь не найден.' };
-    const guard = canChangeAdminStatus(persisted.users, userId, nextRole, target.isActive);
-    if (!guard.ok) return guard;
-    setPersisted((prev) => ({
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const res = await apiUpdateUser(userId, { role: nextRole });
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === userId ? { ...u, role: nextRole } : u)),
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: 'user.role_change',
-        entityType: 'user',
-        entityId: target.username,
-        outcome: 'ok',
-        detail: `${target.role} → ${nextRole}`,
-      }),
+      users: prev.users.map((u) => (u.id === userId ? res.data.user : u)),
+      auditLogs: [res.data.auditEntry, ...prev.auditLogs],
     }));
     return { ok: true };
   };
 
-  const handleToggleUserActive = (
+  const handleToggleUserActive = async (
     userId: string
-  ): { ok: true } | { ok: false; error: string } => {
-    const denied = requireAdmin();
-    if (denied) return denied;
-    const target = persisted.users.find((u) => u.id === userId);
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const target = wiki.users.find((u) => u.id === userId);
     if (!target) return { ok: false, error: 'Пользователь не найден.' };
-    const nextActive = !target.isActive;
-    const guard = canChangeAdminStatus(persisted.users, userId, target.role, nextActive);
-    if (!guard.ok) return guard;
-    setPersisted((prev) => ({
+    const res = await apiUpdateUser(userId, { isActive: !target.isActive });
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki((prev) => ({
       ...prev,
-      users: prev.users.map((u) => (u.id === userId ? { ...u, isActive: nextActive } : u)),
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: nextActive ? 'user.activate' : 'user.deactivate',
-        entityType: 'user',
-        entityId: target.username,
-        outcome: 'ok',
-        detail: nextActive ? 'Учётная запись активирована' : 'Учётная запись заблокирована',
-      }),
+      users: prev.users.map((u) => (u.id === userId ? res.data.user : u)),
+      auditLogs: [res.data.auditEntry, ...prev.auditLogs],
     }));
     return { ok: true };
   };
 
-  const handleRevokeUserSessions = (
+  const handleRevokeUserSessions = async (
     userId: string
-  ): { ok: true; username: string } | { ok: false; error: string } => {
-    const denied = requireAdmin();
-    if (denied) return denied;
-    const target = persisted.users.find((u) => u.id === userId);
-    if (!target) return { ok: false, error: 'Пользователь не найден.' };
-    handleRecordAudit({
-      actor: activeActor,
-      role: actorRole,
-      action: 'session.revoke_all',
-      entityType: 'user',
-      entityId: target.username,
-      outcome: 'ok',
-      detail: 'Обновлён sessions_valid_after; все активные сессии отозваны',
-    });
-    return { ok: true, username: target.username };
+  ): Promise<{ ok: true; username: string } | { ok: false; error: string }> => {
+    const res = await apiRevokeUserSessions(userId);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki((prev) => ({
+      ...prev,
+      auditLogs: [res.data.auditEntry, ...prev.auditLogs],
+    }));
+    return { ok: true, username: res.data.username };
   };
 
-  const handleSimulateFailedLogin = (userId: string) => {
-    if (!isAdmin) {
+  const handleSimulateFailedLogin = async (userId: string) => {
+    const res = await apiSimulateLockout(userId);
+    if (!res.ok) {
       return {
         locked: false,
         attempts: 0,
         status: 401 as const,
-        message: 'HTTP 403 Forbidden: доступ только для администратора.',
+        message: res.error,
       };
     }
-    const target = persisted.users.find((u) => u.id === userId);
-    const nowMs = Date.now();
-    const res = evaluateLoginLockout({
-      currentAttempts: target?.failedLoginAttempts ?? 0,
-      lockedUntilMs: target?.lockedUntil ? Date.parse(target.lockedUntil) : null,
-      nowMs,
-      maxAttempts: persisted.maxFailedLogins,
-      lockoutMinutes: persisted.lockoutMinutes,
-    });
-    if (target) {
-      setPersisted((prev) => ({
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId
-            ? {
-                ...u,
-                failedLoginAttempts: res.attempts,
-                lockedUntil: res.lockedUntilMs ? new Date(res.lockedUntilMs).toISOString() : null,
-              }
-            : u
-        ),
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: target.username,
-          role: target.role,
-          action: res.locked ? 'auth.lockout' : 'auth.login_failed',
-          entityType: 'user',
-          entityId: target.username,
-          outcome: 'denied',
-          detail: res.locked
-            ? `HTTP 423: блокировка на ${persisted.lockoutMinutes} мин после ${res.attempts} попыток`
-            : `HTTP 401: неудачная попытка ${res.attempts}/${persisted.maxFailedLogins}`,
-        }),
-      }));
-    }
+    setWiki((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === userId ? res.data.user : u)),
+      auditLogs: [res.data.auditEntry, ...prev.auditLogs],
+    }));
     return {
-      locked: res.locked,
-      attempts: res.attempts,
-      status: res.status,
-      message: res.locked
-        ? `HTTP 423 Locked: ${target?.username ?? 'user'} заблокирован на ${persisted.lockoutMinutes} мин (попытка ${res.attempts}).`
-        : `HTTP 401 Unauthorized: неверный пароль (${res.attempts}/${persisted.maxFailedLogins}).`,
+      locked: res.data.locked,
+      attempts: res.data.attempts,
+      status: res.data.status,
+      message: res.data.message,
     };
   };
 
@@ -834,65 +696,113 @@ export function App() {
     siemFormat?: SiemFormat;
   }) => {
     if (!isAdmin) return;
-    setPersisted((prev) => ({
-      ...prev,
-      ...patch,
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: 'settings.update',
-        entityType: 'settings',
-        entityId: 'app_settings',
-        outcome: 'ok',
-        detail: Object.entries(patch)
-          .map(([k, v]) => `${k}=${String(v)}`)
-          .join(', '),
-      }),
-    }));
+    void apiUpdateSettings(patch).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki(payloadToState(res.data.bootstrap));
+    });
   };
 
   const handleUpdateEdgeSettings = (patch: Partial<EdgeSecuritySettings>) => {
     if (!isAdmin) return;
-    setPersisted((prev) => ({
-      ...prev,
-      edgeSettings: { ...prev.edgeSettings, ...patch },
-      auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-        actor: activeActor,
-        role: actorRole,
-        action: 'edge.settings_update',
-        entityType: 'settings',
-        entityId: 'edge_security_settings',
-        outcome: 'ok',
-        detail: Object.entries(patch)
-          .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : String(v)}`)
-          .join(', '),
-      }),
-    }));
+    setEdgeSettings((prev) => ({ ...prev, ...patch }));
+    void syncMonitorSettings(patch).then((ok) => {
+      if (!ok) {
+        notify('Не удалось сохранить настройки WAF / Anti-DDoS / GeoIP на сервере.', 'warn');
+      }
+    });
   };
 
   const handleToggleBanIp = (ip: string) => {
     if (!isAdmin) return;
-    setPersisted((prev) => {
-      const exists = prev.bannedIps.includes(ip);
-      const bannedIps = exists ? prev.bannedIps.filter((x) => x !== ip) : [ip, ...prev.bannedIps];
-      return {
-        ...prev,
-        bannedIps,
-        auditLogs: appendChainedAuditEntry(prev.auditLogs, {
-          actor: activeActor,
-          role: actorRole,
-          action: exists ? 'edge.ip_unban' : 'edge.ip_ban',
-          entityType: 'ip',
-          entityId: ip,
-          outcome: 'ok',
-          detail: exists ? 'IP снят с блокировки' : 'IP заблокирован на уровне edge/nginx',
-        }),
-      };
+    void toggleServerIpBan(ip, 'toggle').then((res) => {
+      if (res.ok && res.bannedIps) {
+        setLiveBannedIps(res.bannedIps);
+        notify(`Статус блокировки ${ip} обновлён`);
+      } else {
+        notify('Не удалось обновить блокировку IP.', 'warn');
+      }
     });
   };
 
+  const handleClearVisitors = () => {
+    if (!isAdmin) return;
+    void clearServerVisitors().then((ok) => {
+      if (ok) {
+        setLiveVisitors([]);
+        notify('Журнал заходов очищен');
+      }
+    });
+  };
+
+  const handleSetStartPage = (pageId: string) => {
+    if (!isAdmin) return;
+    const target = wiki.pages.find((p) => p.id === pageId && p.deletedAt === null);
+    if (!target) return;
+    void apiUpdateSettings({ startPageId: pageId }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki(payloadToState(res.data.bootstrap));
+      notify(`Стартовая статья: «${target.title}»`);
+    });
+  };
+
+  const handleMovePageOrder = (pageId: string, direction: 'up' | 'down') => {
+    if (!isAdmin) return;
+    const ordered = sortPagesByOrder(
+      wiki.pages.filter((p) => p.deletedAt === null),
+      wiki.pageOrder
+    ).map((p) => p.id);
+    const idx = ordered.indexOf(pageId);
+    if (idx === -1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= ordered.length) return;
+    [ordered[idx], ordered[targetIdx]] = [ordered[targetIdx], ordered[idx]];
+    setWiki((prev) => ({ ...prev, pageOrder: ordered }));
+    void apiUpdateSettings({ pageOrder: ordered }).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki(payloadToState(res.data.bootstrap));
+    });
+  };
+
+  const handleUpdatePageVisibility = (pageId: string, visibility: PageVisibility) => {
+    if (!isAdmin) return;
+    void apiUpdatePageVisibility(pageId, visibility).then((res) => {
+      if (!res.ok) {
+        notify(res.error, 'warn');
+        return;
+      }
+      setWiki((prev) => ({
+        ...prev,
+        pages: prev.pages.map((p) => (p.id === pageId ? res.data.page : p)),
+        auditLogs: [res.data.auditEntry, ...prev.auditLogs],
+      }));
+      notify(`Доступ к «${res.data.page.title}» обновлён`);
+    });
+  };
+
+  const handleImportLegacyLocalPages = async () => {
+    if (!isAdmin || legacyLocalPages.length === 0) return;
+    const res = await apiImportLocalPagesBulk(legacyLocalPages);
+    if (!res.ok) {
+      notify(res.error, 'warn');
+      return;
+    }
+    setWiki(payloadToState(res.data.bootstrap));
+    notify(
+      `Перенесено на сервер: новых — ${res.data.importedCount}, обновлённых — ${res.data.updatedCount}`
+    );
+  };
+
   const handleOpenSummaryArticle = () => {
-    const target = persisted.pages.find(
+    const target = wiki.pages.find(
       (p) => p.deletedAt === null && p.slug === 'security/security-changelog'
     );
     if (target) {
@@ -903,9 +813,13 @@ export function App() {
 
   const navItems: { id: TopTab; label: string; icon: typeof BookOpen }[] = [
     { id: 'wiki', label: 'База знаний', icon: BookOpen },
-    ...(isAdmin ? [{ id: 'security' as TopTab, label: 'Безопасность', icon: Shield }] : []),
-    { id: 'architecture', label: 'Архитектура', icon: Layers },
-    { id: 'code', label: 'Код Rust MVP', icon: Code2 },
+    ...(isAdmin
+      ? [
+          { id: 'security' as TopTab, label: 'Управление', icon: Shield },
+          { id: 'architecture' as TopTab, label: 'Архитектура', icon: Layers },
+          { id: 'code' as TopTab, label: 'Код Rust MVP', icon: Code2 },
+        ]
+      : []),
   ];
 
   return (
@@ -919,9 +833,8 @@ export function App() {
       data-width={uiPrefs.contentWidth}
     >
       {/* Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="oplot-container mx-auto flex h-14 items-center justify-between gap-3 px-4 lg:px-8">
-          {/* Brand (clicks back to public wiki) */}
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white">
+        <div className="oplot-container mx-auto flex h-14 items-center justify-between gap-4 px-4 lg:px-8">
           <button
             type="button"
             onClick={() => {
@@ -929,23 +842,17 @@ export function App() {
               setActiveTab('wiki');
               setMobileMenuOpen(false);
             }}
-            className="flex shrink-0 items-center gap-2.5 text-left"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap text-left"
           >
-            <div className="oplot-accent-btn flex h-8 w-8 items-center justify-center rounded-lg">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div className="leading-tight">
-              <div className="text-sm font-bold tracking-tight text-slate-900">Oplot Wiki</div>
-              <div className="hidden text-[10px] font-medium text-slate-500 sm:block">
-                Rust · Axum · PG · Redis
-              </div>
-            </div>
+            <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-slate-800" />
+            <span className="oplot-display-heading text-[17px] font-semibold tracking-tight text-slate-900">
+              Oplot Wiki
+            </span>
           </button>
 
-          {/* Primary Navigation (Desktop) — always accessible; Security tab strictly hidden for guests & non-admins */}
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Основная навигация">
+          {/* Primary Navigation (Desktop) */}
+          <nav className="hidden h-full items-center gap-6 md:flex" aria-label="Основная навигация">
             {navItems.map((item) => {
-              const Icon = item.icon;
               const active = !isAuthGateVisible && activeTab === item.id;
               return (
                 <button
@@ -955,13 +862,12 @@ export function App() {
                     setShowAuthScreen(false);
                     setActiveTab(item.id);
                   }}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`flex h-full shrink-0 items-center border-b-2 text-[13px] whitespace-nowrap transition-colors ${
                     active
                       ? 'oplot-nav-active'
-                      : 'border border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      : 'border-transparent font-medium text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   {item.label}
                 </button>
               );
@@ -969,19 +875,19 @@ export function App() {
           </nav>
 
           {/* Controls */}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-4">
             {currentUser ? (
-              <div className="hidden items-center gap-2 sm:flex">
-                <span className="text-xs text-slate-600">
+              <div className="hidden items-center gap-3 sm:flex">
+                <span className="text-xs whitespace-nowrap text-slate-600">
                   <strong className="font-semibold text-slate-900">{displayName}</strong>
-                  <span className="ml-1.5 text-[11px] text-slate-500">
+                  <span className="ml-1 text-[11px] text-slate-500">
                     ({roleDisplayLabelRu(role)})
                   </span>
                 </span>
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => void handleLogout()}
+                  className="flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap text-slate-600 hover:text-slate-900"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Выйти
@@ -994,10 +900,10 @@ export function App() {
                   setMobileMenuOpen(false);
                   setShowAuthScreen((v) => !v);
                 }}
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors ${
                   isAuthGateVisible
-                    ? 'oplot-nav-active'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    ? 'font-semibold text-slate-900'
+                    : 'font-medium text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <LogIn className="h-3.5 w-3.5" />
@@ -1009,7 +915,7 @@ export function App() {
               type="button"
               onClick={() => setShowCustomizer(true)}
               aria-label="Настроить оформление интерфейса"
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="flex shrink-0 items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-slate-600 hover:text-slate-900"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Оформление</span>
@@ -1019,7 +925,7 @@ export function App() {
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Открыть меню навигации"
-              className="flex items-center justify-center rounded-lg border border-slate-200 p-1.5 text-slate-700 md:hidden"
+              className="flex items-center justify-center rounded p-1.5 text-slate-700 md:hidden"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -1063,7 +969,7 @@ export function App() {
                   }`}
                 >
                   <LogIn className="h-4 w-4" />
-                  {persisted.setupCompleted ? 'Войти в систему' : 'Создать администратора / Войти'}
+                  {wiki.setupCompleted ? 'Войти в систему' : 'Создать администратора / Войти'}
                 </button>
               ) : null}
             </div>
@@ -1075,7 +981,7 @@ export function App() {
               {currentUser ? (
                 <button
                   type="button"
-                  onClick={handleLogout}
+                  onClick={() => void handleLogout()}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
                 >
                   <LogOut className="h-3.5 w-3.5" />
@@ -1089,10 +995,28 @@ export function App() {
 
       {/* Main Content */}
       <main className="flex flex-1 flex-col">
-        {isAuthGateVisible ? (
+        {bootLoading ? (
+          <div className="flex flex-1 items-center justify-center px-4 py-20 text-sm text-slate-500">
+            Загрузка базы знаний…
+          </div>
+        ) : bootError ? (
+          <div className="mx-auto w-full max-w-[600px] px-4 py-16">
+            <div className="space-y-3 border-l-2 border-red-600 bg-red-50 p-5 text-sm text-red-900">
+              <div className="font-semibold">Сервер Oplot Wiki временно недоступен</div>
+              <p>{bootError}</p>
+              <button
+                type="button"
+                onClick={() => void loadBootstrap()}
+                className="rounded border border-red-300 bg-white px-3.5 py-1.5 text-xs font-medium text-red-900 hover:bg-red-100"
+              >
+                Повторить подключение
+              </button>
+            </div>
+          </div>
+        ) : isAuthGateVisible ? (
           <AuthGateView
-            setupCompleted={persisted.setupCompleted}
-            guestVisibility={persisted.guestVisibility}
+            setupCompleted={wiki.setupCompleted}
+            guestVisibility={wiki.guestVisibility}
             onBootstrapAdmin={handleBootstrapFromGate}
             onLogin={handleLogin}
             onContinueAsGuest={handleContinueAsGuest}
@@ -1101,21 +1025,21 @@ export function App() {
           <>
             {activeTab === 'wiki' ? (
               <WikiWorkspace
-                pages={persisted.pages}
-                revisions={persisted.revisions}
-                attachments={persisted.attachments}
-                auditLogs={persisted.auditLogs}
-                contentChanges={persisted.contentChanges}
-                siemFormat={persisted.siemFormat}
+                pages={wiki.pages}
+                pageOrder={wiki.pageOrder}
+                startPageId={wiki.startPageId}
+                revisions={wiki.revisions}
+                attachments={wiki.attachments}
+                auditLogs={wiki.auditLogs}
+                contentChanges={wiki.contentChanges}
+                siemFormat={wiki.siemFormat}
                 activePageId={activePageId}
                 role={role}
-                displayName={displayName}
-                guestVisibility={persisted.guestVisibility}
+                guestVisibility={wiki.guestVisibility}
                 redisOnline={redisOnline}
                 uiPrefs={uiPrefs}
-                onSelectPage={setActivePageId}
+                onSelectPage={handleSelectPageWithTracking}
                 onOpenAuth={() => setShowAuthScreen(true)}
-                onLogout={handleLogout}
                 onToggleRedis={() => {
                   if (canAccessRedisControl(role)) setRedisOnline((v) => !v);
                 }}
@@ -1125,37 +1049,52 @@ export function App() {
                 onRecordAudit={handleRecordAudit}
                 onOpenNewPage={() => setShowNewPage(true)}
                 onOpenTransfer={(page) => setTransferPage(page)}
+                onMovePage={isAdmin ? handleMovePageOrder : undefined}
               />
             ) : null}
 
             {activeTab === 'security' ? (
               isAdmin ? (
                 <SecurityView
-                  users={persisted.users}
-                  guestVisibility={persisted.guestVisibility}
-                  requireMfaForAdmins={persisted.requireMfaForAdmins}
-                  setupCompleted={persisted.setupCompleted}
-                  ssoEnabled={persisted.ssoEnabled}
-                  maxFailedLogins={persisted.maxFailedLogins}
-                  lockoutMinutes={persisted.lockoutMinutes}
-                  auditRetentionDays={persisted.auditRetentionDays}
-                  siemFormat={persisted.siemFormat}
-                  edgeSettings={persisted.edgeSettings}
-                  visitors={persisted.visitors}
-                  bannedIps={persisted.bannedIps}
-                  onClaimFirstAdmin={handleClaimFirstAdmin}
+                  pages={wiki.pages}
+                  pageOrder={wiki.pageOrder}
+                  startPageId={wiki.startPageId}
+                  users={wiki.users}
+                  guestVisibility={wiki.guestVisibility}
+                  requireMfaForAdmins={wiki.requireMfaForAdmins}
+                  setupCompleted={wiki.setupCompleted}
+                  ssoEnabled={wiki.ssoEnabled}
+                  maxFailedLogins={wiki.maxFailedLogins}
+                  lockoutMinutes={wiki.lockoutMinutes}
+                  auditRetentionDays={wiki.auditRetentionDays}
+                  siemFormat={wiki.siemFormat}
+                  edgeSettings={edgeSettings}
+                  visitors={liveVisitors}
+                  bannedIps={liveBannedIps}
+                  clientInfo={clientInfo}
+                  monitorMetrics={monitorMetrics}
+                  liveConnected={liveConnected}
+                  autoRefreshMonitor={autoRefreshMonitor}
+                  onToggleAutoRefreshMonitor={() => setAutoRefreshMonitor((v) => !v)}
+                  onRefreshMonitorNow={() => void refreshMonitor()}
+                  onClearVisitors={handleClearVisitors}
+                  onSetStartPage={handleSetStartPage}
+                  onMovePage={handleMovePageOrder}
+                  onUpdatePageVisibility={handleUpdatePageVisibility}
                   onCreateUser={handleCreateUser}
                   onUpdateUserRole={handleUpdateUserRole}
                   onToggleUserActive={handleToggleUserActive}
                   onRevokeUserSessions={handleRevokeUserSessions}
                   onSimulateFailedLogin={handleSimulateFailedLogin}
+                  legacyLocalPageCount={legacyLocalPages.length}
+                  onImportLegacyLocalPages={handleImportLegacyLocalPages}
                   onUpdateSettings={handleUpdateSettings}
                   onUpdateEdgeSettings={handleUpdateEdgeSettings}
                   onEdgeTestEvent={(action, entityId, outcome, detail) => {
                     if (!isAdmin) return;
                     handleRecordAudit({
                       actor: activeActor,
-                      role: actorRole,
+                      role: currentUser?.role ?? 'reader',
                       action,
                       entityType: 'edge',
                       entityId,
@@ -1168,17 +1107,16 @@ export function App() {
                 />
               ) : (
                 <div className="mx-auto w-full max-w-[720px] px-4 py-16">
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-red-900">
+                  <div className="border-l-2 border-red-600 bg-red-50 p-6 text-red-900">
                     <div className="flex items-start gap-3">
                       <Lock className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
                       <div className="space-y-1.5">
                         <h1 className="text-base font-semibold">
-                          HTTP 403 FORBIDDEN — доступ к настройкам безопасности запрещён
+                          Доступ к настройкам безопасности запрещён
                         </h1>
                         <p className="text-sm text-red-800">
-                          Все настройки безопасности, журнал аудита, управление пользователями и
-                          защита периметра доступны только администраторам. Ваша текущая роль:{' '}
-                          <strong>{roleDisplayLabelRu(role)}</strong>.
+                          Все настройки безопасности, журнал заходов, управление пользователями и
+                          порядком статей доступны только администраторам.
                         </p>
                       </div>
                     </div>
@@ -1187,9 +1125,9 @@ export function App() {
               )
             ) : null}
 
-            {activeTab === 'architecture' ? <ArchitectureView /> : null}
+            {activeTab === 'architecture' && isAdmin ? <ArchitectureView /> : null}
 
-            {activeTab === 'code' ? <RustCodeBrowser /> : null}
+            {activeTab === 'code' && isAdmin ? <RustCodeBrowser /> : null}
           </>
         )}
       </main>
@@ -1197,7 +1135,7 @@ export function App() {
       {/* Modals */}
       {showNewPage && (role === 'editor' || role === 'admin') && !isAuthGateVisible ? (
         <NewPageModal
-          pages={persisted.pages}
+          pages={wiki.pages}
           authorName={activeActor}
           onClose={() => setShowNewPage(false)}
           onCreate={handleCreatePage}
