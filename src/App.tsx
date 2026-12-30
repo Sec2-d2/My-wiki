@@ -48,32 +48,48 @@ import {
   type TransferPackage,
 } from './utils/transferAndScan';
 import {
+  MAX_LOGO_IMAGE_BYTES,
+  fileBytesToBase64,
+} from './utils/mediaValidation';
+import {
   apiAddAttachment,
   apiBootstrapAdmin,
   apiCreatePage,
+  apiCreateSection,
   apiCreateUser,
+  apiDeleteMedia,
   apiDeletePage,
+  apiDeleteSection,
+  apiDownloadBackup,
   apiImportLocalPagesBulk,
   apiImportPage,
   apiLogin,
   apiLogout,
   apiMovePage,
   apiRecordAudit,
+  apiReorderSections,
+  apiResetLogo,
   apiRevokeUserSessions,
   apiSimulateLockout,
+  apiUpdateBranding,
   apiUpdatePage,
   apiUpdatePageVisibility,
+  apiUpdateSection,
   apiUpdateSettings,
   apiUpdateUser,
+  apiUploadLogo,
+  apiUploadMedia,
   fetchWikiBootstrap,
 } from './utils/wikiApiClient';
 import {
   type AttachmentItem,
   type AuditLogEntry,
+  type BrandingSettings,
   type ContentChangeEntry,
   type EffectiveViewerRole,
   type GuestVisibility,
   type ManagedUser,
+  type MediaItem,
   type PageRevision,
   type PageVisibility,
   type SiemFormat,
@@ -81,10 +97,15 @@ import {
   type UiPreferences,
   type UserRole,
   type WikiPage,
+  type WikiSection,
   canViewPage,
   loadUiPreferences,
 } from './utils/wikiLogic';
-import type { BootstrapPayload } from './utils/wikiPersistence';
+import {
+  type BootstrapPayload,
+  DEFAULT_BRANDING,
+  DEFAULT_SECTIONS,
+} from './utils/wikiPersistence';
 
 type TopTab = 'wiki' | 'security' | 'architecture' | 'code';
 
@@ -94,6 +115,9 @@ interface ClientWikiState {
   currentUser: ManagedUser | null;
   currentUserFullName: string | null;
   pages: WikiPage[];
+  sections: WikiSection[];
+  media: MediaItem[];
+  branding: BrandingSettings;
   revisions: PageRevision[];
   attachments: AttachmentItem[];
   auditLogs: AuditLogEntry[];
@@ -117,6 +141,9 @@ const EMPTY_WIKI_STATE: ClientWikiState = {
   currentUser: null,
   currentUserFullName: null,
   pages: [],
+  sections: DEFAULT_SECTIONS,
+  media: [],
+  branding: DEFAULT_BRANDING,
   revisions: [],
   attachments: [],
   auditLogs: [],
@@ -141,6 +168,9 @@ function payloadToState(payload: BootstrapPayload): ClientWikiState {
     currentUser: payload.currentUser,
     currentUserFullName: payload.currentUserFullName,
     pages: payload.pages,
+    sections: payload.sections ?? DEFAULT_SECTIONS,
+    media: payload.media ?? [],
+    branding: payload.branding ?? DEFAULT_BRANDING,
     revisions: payload.revisions,
     attachments: payload.attachments,
     auditLogs: payload.auditLogs,
@@ -198,7 +228,12 @@ export function App() {
   const [showCustomizer, setShowCustomizer] = useState(false);
   const [transferPage, setTransferPage] = useState<WikiPage | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [wiki.branding.logoUrl]);
 
   const notify = useCallback(
     (text: string, kind: 'ok' | 'warn' = 'ok') => setToast({ kind, text }),
@@ -309,12 +344,12 @@ export function App() {
   const isAuthGateVisible = showAuthScreen;
 
   const sections = useMemo(() => {
-    const uniq = new Set<string>(['architecture', 'security', 'guides', 'operations', 'general']);
+    const uniq = new Set<string>(wiki.sections.map((s) => s.slug));
     for (const p of wiki.pages) {
       if (p.deletedAt === null) uniq.add(p.section);
     }
-    return [...uniq].sort();
-  }, [wiki.pages]);
+    return [...uniq];
+  }, [wiki.sections, wiki.pages]);
 
   const existingSlugs = useMemo(
     () => new Set(wiki.pages.filter((p) => p.deletedAt === null).map((p) => p.slug)),
@@ -424,6 +459,7 @@ export function App() {
     void apiUpdatePage(updated.id, {
       expectedVersion,
       title: updated.title,
+      section: updated.section,
       bodyMd: updated.bodyMd,
       visibility: updated.visibility,
       tags: updated.tags,
@@ -519,6 +555,48 @@ export function App() {
       }));
       notify(`Вложение «${res.data.attachment.originalName}» прошло проверку magic bytes`);
     });
+  };
+
+  const handleUploadMedia = async (input: {
+    pageId: string;
+    filename: string;
+    dataBase64: string;
+  }): Promise<{ ok: true; media: MediaItem } | { ok: false; error: string }> => {
+    if (role !== 'editor' && role !== 'admin') {
+      return { ok: false, error: 'Недостаточно прав для загрузки изображений.' };
+    }
+    const res = await apiUploadMedia(input);
+    if (!res.ok) {
+      notify(res.error, 'warn');
+      return { ok: false, error: res.error };
+    }
+    setWiki((prev) => ({
+      ...prev,
+      media: [res.data.media, ...prev.media],
+      attachments: [res.data.attachment, ...prev.attachments],
+      auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    notify(`Изображение «${res.data.media.originalName}» проверено и сохранено`);
+    return { ok: true, media: res.data.media };
+  };
+
+  const handleDeleteMedia = async (mediaId: string): Promise<void> => {
+    if (role !== 'editor' && role !== 'admin') {
+      notify('Недостаточно прав для удаления изображений.', 'warn');
+      return;
+    }
+    const res = await apiDeleteMedia(mediaId);
+    if (!res.ok) {
+      notify(res.error, 'warn');
+      return;
+    }
+    setWiki((prev) => ({
+      ...prev,
+      media: prev.media.filter((m) => m.id !== mediaId),
+      attachments: prev.attachments.filter((a) => a.mediaId !== mediaId),
+      auditLogs: isAdmin ? [res.data.auditEntry, ...prev.auditLogs] : prev.auditLogs,
+    }));
+    notify('Изображение удалено');
   };
 
   const handleMoveSection = (nextSection: string, nextSlug: string, report: MalwareScanReport) => {
@@ -801,6 +879,97 @@ export function App() {
     );
   };
 
+  const handleCreateSection = async (input: {
+    slug: string;
+    title: string;
+    description?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiCreateSection(input);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki(payloadToState(res.data.bootstrap));
+    notify(`Создан раздел «${res.data.section.title}»`);
+    return { ok: true };
+  };
+
+  const handleUpdateSection = async (
+    slug: string,
+    patch: { title?: string; description?: string }
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiUpdateSection(slug, patch);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki(payloadToState(res.data.bootstrap));
+    return { ok: true };
+  };
+
+  const handleReorderSections = async (
+    order: string[]
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiReorderSections(order);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki(payloadToState(res.data.bootstrap));
+    return { ok: true };
+  };
+
+  const handleDeleteSection = async (
+    slug: string,
+    moveToSection?: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiDeleteSection(slug, moveToSection);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki(payloadToState(res.data.bootstrap));
+    notify('Раздел удалён');
+    return { ok: true };
+  };
+
+  const handleUpdateSiteName = async (
+    siteName: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiUpdateBranding(siteName);
+    if (!res.ok) return { ok: false, error: res.error };
+    setWiki(payloadToState(res.data.bootstrap));
+    notify(`Название обновлено: «${res.data.branding.siteName}»`);
+    return { ok: true };
+  };
+
+  const handleUploadLogo = async (
+    file: File
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    if (file.size === 0 || file.size > MAX_LOGO_IMAGE_BYTES) {
+      return { ok: false, error: 'Логотип должен быть непустым файлом размером до 1 МБ.' };
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const res = await apiUploadLogo({
+      filename: file.name,
+      dataBase64: fileBytesToBase64(bytes),
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    setLogoFailed(false);
+    setWiki(payloadToState(res.data.bootstrap));
+    notify('Логотип обновлён');
+    return { ok: true };
+  };
+
+  const handleResetLogo = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    const res = await apiResetLogo();
+    if (!res.ok) return { ok: false, error: res.error };
+    setLogoFailed(false);
+    setWiki(payloadToState(res.data.bootstrap));
+    notify('Логотип сброшен на стандартный');
+    return { ok: true };
+  };
+
+  const handleDownloadBackup = async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!isAdmin) return { ok: false, error: 'Доступно только администраторам.' };
+    return apiDownloadBackup();
+  };
+
   const handleOpenSummaryArticle = () => {
     const target = wiki.pages.find(
       (p) => p.deletedAt === null && p.slug === 'security/security-changelog'
@@ -844,9 +1013,19 @@ export function App() {
             }}
             className="flex shrink-0 items-center gap-2 whitespace-nowrap text-left"
           >
-            <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-slate-800" />
+            {wiki.branding.logoUrl && !logoFailed ? (
+              <img
+                src={wiki.branding.logoUrl}
+                alt={wiki.branding.siteName}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className="h-6 w-6 shrink-0 rounded object-contain"
+              />
+            ) : (
+              <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-slate-800" />
+            )}
             <span className="oplot-display-heading text-[17px] font-semibold tracking-tight text-slate-900">
-              Oplot Wiki
+              {wiki.branding.siteName}
             </span>
           </button>
 
@@ -1001,13 +1180,13 @@ export function App() {
           </div>
         ) : bootError ? (
           <div className="mx-auto w-full max-w-[600px] px-4 py-16">
-            <div className="space-y-3 border-l-2 border-red-600 bg-red-50 p-5 text-sm text-red-900">
-              <div className="font-semibold">Сервер Oplot Wiki временно недоступен</div>
+            <div className="space-y-3 rounded-xl border border-red-300 bg-red-50 p-5 text-sm text-red-900">
+              <div className="font-semibold">Сервер {wiki.branding.siteName} временно недоступен</div>
               <p>{bootError}</p>
               <button
                 type="button"
                 onClick={() => void loadBootstrap()}
-                className="rounded border border-red-300 bg-white px-3.5 py-1.5 text-xs font-medium text-red-900 hover:bg-red-100"
+                className="rounded-lg border border-red-300 bg-white px-3.5 py-1.5 text-xs font-medium text-red-900 hover:bg-red-100"
               >
                 Повторить подключение
               </button>
@@ -1017,6 +1196,8 @@ export function App() {
           <AuthGateView
             setupCompleted={wiki.setupCompleted}
             guestVisibility={wiki.guestVisibility}
+            siteName={wiki.branding.siteName}
+            logoUrl={wiki.branding.logoUrl}
             onBootstrapAdmin={handleBootstrapFromGate}
             onLogin={handleLogin}
             onContinueAsGuest={handleContinueAsGuest}
@@ -1026,6 +1207,8 @@ export function App() {
             {activeTab === 'wiki' ? (
               <WikiWorkspace
                 pages={wiki.pages}
+                sections={wiki.sections}
+                media={wiki.media}
                 pageOrder={wiki.pageOrder}
                 startPageId={wiki.startPageId}
                 revisions={wiki.revisions}
@@ -1046,10 +1229,13 @@ export function App() {
                 onUpdatePage={handleUpdatePage}
                 onSoftDelete={handleSoftDelete}
                 onAddAttachment={handleAddAttachment}
+                onUploadMedia={handleUploadMedia}
+                onDeleteMedia={handleDeleteMedia}
                 onRecordAudit={handleRecordAudit}
                 onOpenNewPage={() => setShowNewPage(true)}
                 onOpenTransfer={(page) => setTransferPage(page)}
                 onMovePage={isAdmin ? handleMovePageOrder : undefined}
+                onSetStartPage={isAdmin ? handleSetStartPage : undefined}
               />
             ) : null}
 
@@ -1057,6 +1243,8 @@ export function App() {
               isAdmin ? (
                 <SecurityView
                   pages={wiki.pages}
+                  sections={wiki.sections}
+                  branding={wiki.branding}
                   pageOrder={wiki.pageOrder}
                   startPageId={wiki.startPageId}
                   users={wiki.users}
@@ -1081,6 +1269,14 @@ export function App() {
                   onSetStartPage={handleSetStartPage}
                   onMovePage={handleMovePageOrder}
                   onUpdatePageVisibility={handleUpdatePageVisibility}
+                  onCreateSection={handleCreateSection}
+                  onUpdateSection={handleUpdateSection}
+                  onReorderSections={handleReorderSections}
+                  onDeleteSection={handleDeleteSection}
+                  onUpdateSiteName={handleUpdateSiteName}
+                  onUploadLogo={handleUploadLogo}
+                  onResetLogo={handleResetLogo}
+                  onDownloadBackup={handleDownloadBackup}
                   onCreateUser={handleCreateUser}
                   onUpdateUserRole={handleUpdateUserRole}
                   onToggleUserActive={handleToggleUserActive}
@@ -1107,7 +1303,7 @@ export function App() {
                 />
               ) : (
                 <div className="mx-auto w-full max-w-[720px] px-4 py-16">
-                  <div className="border-l-2 border-red-600 bg-red-50 p-6 text-red-900">
+                  <div className="rounded-xl border border-red-300 bg-red-50 p-6 text-red-900">
                     <div className="flex items-start gap-3">
                       <Lock className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
                       <div className="space-y-1.5">
@@ -1136,6 +1332,7 @@ export function App() {
       {showNewPage && (role === 'editor' || role === 'admin') && !isAuthGateVisible ? (
         <NewPageModal
           pages={wiki.pages}
+          sections={wiki.sections}
           authorName={activeActor}
           onClose={() => setShowNewPage(false)}
           onCreate={handleCreatePage}

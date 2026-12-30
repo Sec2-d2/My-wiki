@@ -1,7 +1,36 @@
-import React from 'react';
-import { Lock } from 'lucide-react';
+import React, { useState } from 'react';
+import { ImageOff, Lock } from 'lucide-react';
 import { classifyWikiLink } from '../utils/edgeSecurity';
 import type { InlineToken, MdBlock } from '../utils/wikiLogic';
+
+function SafeImageFigure({ src, alt, caption }: { src: string; alt: string; caption?: string }) {
+  const [failed, setFailed] = useState(false);
+
+  return (
+    <figure className="my-4 space-y-1.5">
+      {failed ? (
+        <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-xs text-slate-500">
+          <ImageOff className="h-4 w-4 shrink-0 opacity-70" />
+          <span>Не удалось загрузить изображение «{alt}»</span>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+          <img
+            src={src}
+            alt={alt}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className="block max-h-[540px] w-auto max-w-full object-contain"
+          />
+        </div>
+      )}
+      {caption || alt ? (
+        <figcaption className="text-xs text-slate-500">{caption || alt}</figcaption>
+      ) : null}
+    </figure>
+  );
+}
 
 interface SafeMarkdownViewProps {
   blocks: MdBlock[];
@@ -160,6 +189,15 @@ export function SafeMarkdownView({
                 )}
               </p>
             );
+          case 'image':
+            return (
+              <SafeImageFigure
+                key={idx}
+                src={block.src}
+                alt={block.alt}
+                caption={block.caption}
+              />
+            );
           case 'code':
             return (
               <div key={idx} className="overflow-hidden rounded-md border border-slate-200 bg-[#14171a]">
@@ -198,7 +236,7 @@ export function SafeMarkdownView({
             return (
               <blockquote
                 key={idx}
-                className="border-l-2 border-slate-400 bg-slate-50/70 py-2.5 pr-4 pl-4 text-slate-700"
+                className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3 text-slate-700"
               >
                 {renderInline(
                   block.tokens,

@@ -30,16 +30,25 @@ import {
   resolveHonestCountryCode,
 } from './src/utils/edgeSecurity.ts';
 import {
+  MAX_ARTICLE_IMAGE_BYTES,
+  MAX_LOGO_IMAGE_BYTES,
+  MEDIA_ID_RE,
+  inspectImageBuffer,
+} from './src/utils/mediaValidation.ts';
+import {
   type AttachmentItem,
   type AuditLogEntry,
   type ManagedUser,
+  type MediaItem,
   type PageRevision,
   type PageVisibility,
   type UserRole,
   type WikiPage,
+  type WikiSection,
   appendChainedAuditEntry,
   buildContentChangeEntry,
   canChangeAdminStatus,
+  canViewPage,
   evaluateLoginLockout,
   validateSection,
   validateSlug,
@@ -91,6 +100,94 @@ const MONITOR_STORE_PATH = resolveDataFile('monitor-state.json');
 const WIKI_STORE_PATH = resolveDataFile('wiki-state.json');
 const WIKI_BACKUP_PATH = resolveDataFile('wiki-state.bak.json');
 const SESSIONS_STORE_PATH = resolveDataFile('sessions.json');
+const MEDIA_DIR = resolveDataFile('media');
+
+function resolveMediaFile(filename: string): string {
+  const safeName = path.basename(filename);
+  const target = path.resolve(MEDIA_DIR, safeName);
+  if (!target.startsWith(MEDIA_DIR + path.sep)) {
+    throw new Error('Invalid media file path.');
+  }
+  return target;
+}
+
+function ensureMediaDir(): void {
+  ensureStoreDir();
+  if (!fs.existsSync(MEDIA_DIR)) {
+    fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  }
+}
+
+function writeBinaryAtomic(filePath: string, bytes: Uint8Array): void {
+  ensureMediaDir();
+  const base = path.basename(filePath);
+  const tmp = resolveMediaFile(`${base}.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(tmp, bytes);
+  fs.renameSync(tmp, filePath);
+}
+
+function decodeBase64Payload(raw: unknown): Uint8Array | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const base64 = trimmed.includes(',') ? trimmed.slice(trimmed.indexOf(',') + 1) : trimmed;
+  if (!base64 || base64.length > 8 * 1024 * 1024) return null;
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) return null;
+  try {
+    const buf = Buffer.from(base64, 'base64');
+    return buf.length > 0 ? new Uint8Array(buf) : null;
+  } catch {
+    return null;
+  }
+}
+
+function ensureSectionMetadata(slug: string, customTitle?: string): void {
+  const normalized = slug.trim().toLowerCase();
+  if (!validateSection(normalized)) return;
+  if (!wikiState.sections.some((s) => s.slug === normalized)) {
+    wikiState.sections.push({
+      slug: normalized,
+      title:
+        customTitle && customTitle.trim()
+          ? customTitle.trim().slice(0, 64)
+          : normalized.charAt(0).toUpperCase() + normalized.slice(1).replace(/-/g, ' '),
+      description: '',
+      order: wikiState.sections.length,
+    });
+  }
+}
+
+function removeMediaFileQuietly(item: MediaItem): void {
+  try {
+    const filePath = resolveMediaFile(`${item.id}.${item.extension}`);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore missing or read-only file errors
+  }
+}
+
+const authRateWindows = new Map<string, number[]>();
+
+function checkAuthRateLimit(bucket: string, ip: string, maxRequests: number, windowMs: number): boolean {
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const list = authRateWindows.get(key) ?? [];
+  while (list.length > 0 && list[0] < cutoff) list.shift();
+  if (list.length >= maxRequests) {
+    authRateWindows.set(key, list);
+    return false;
+  }
+  list.push(now);
+  authRateWindows.set(key, list);
+  if (authRateWindows.size > 2000) {
+    for (const [k, v] of authRateWindows.entries()) {
+      if (v.length === 0 || v[v.length - 1] < cutoff) authRateWindows.delete(k);
+    }
+  }
+  return true;
+}
 
 const DEFAULT_USER_FULL_NAMES: Record<string, string> = {
   admin: 'Администратор',
@@ -817,7 +914,9 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Larger JSON body limit only for wiki/import routes
+  // Larger JSON body limit only for media/wiki/import routes
+  app.use('/api/wiki/media', express.json({ limit: '8mb' }));
+  app.use('/api/admin/branding/logo', express.json({ limit: '3mb' }));
   app.use('/api/wiki', express.json({ limit: '2mb' }));
   app.use('/api/admin', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '64kb' }));
@@ -825,6 +924,7 @@ async function startServer(): Promise<void> {
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
 
@@ -848,6 +948,14 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/auth/bootstrap', requireCsrf, (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    if (!checkAuthRateLimit('bootstrap', clientIp, 10, 10 * 60_000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Слишком много попыток первичной настройки. Повторите позже (HTTP 429).',
+      });
+      return;
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     if (wikiState.setupCompleted || ENV_ADMIN_CONFIGURED) {
       res.status(409).json({
@@ -915,6 +1023,14 @@ async function startServer(): Promise<void> {
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     const clientIp = getClientIp(req);
+
+    if (!checkAuthRateLimit('login', clientIp, 20, 10 * 60_000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Слишком много попыток входа с вашего IP. Подождите несколько минут (HTTP 429).',
+      });
+      return;
+    }
 
     if (!username || !password) {
       res.status(400).json({ ok: false, error: 'Введите логин и пароль.' });
@@ -1143,6 +1259,7 @@ async function startServer(): Promise<void> {
       visibilityAfter: page.visibility,
     });
 
+    ensureSectionMetadata(page.section);
     wikiState.pages.push(page);
     wikiState.pageOrder.push(page.id);
     wikiState.revisions.unshift(revision);
@@ -1207,9 +1324,18 @@ async function startServer(): Promise<void> {
     const prevVisibility = target.visibility;
     const prevVersion = target.version;
 
+    const nextSection =
+      typeof body.section === 'string' ? body.section.trim().toLowerCase() : target.section;
+    if (!validateSection(nextSection)) {
+      res.status(400).json({ ok: false, error: 'Некорректное имя раздела.' });
+      return;
+    }
+    ensureSectionMetadata(nextSection);
+
     const updated: WikiPage = {
       ...target,
       title,
+      section: nextSection,
       bodyMd,
       visibility,
       tags,
@@ -1366,6 +1492,7 @@ async function startServer(): Promise<void> {
       visibilityAfter: updated.visibility,
     });
 
+    ensureSectionMetadata(nextSection);
     wikiState.pages = wikiState.pages.map((p) => (p.id === updated.id ? updated : p));
     wikiState.revisions.unshift(revision);
     wikiState.contentChanges = [contentChange, ...wikiState.contentChanges].slice(0, 150);
@@ -1442,6 +1569,7 @@ async function startServer(): Promise<void> {
       visibilityBefore: null,
       visibilityAfter: page.visibility,
     });
+    ensureSectionMetadata(page.section);
     wikiState.pages.push(page);
     wikiState.pageOrder.push(page.id);
     wikiState.revisions.unshift(revision);
@@ -1496,10 +1624,231 @@ async function startServer(): Promise<void> {
     res.status(201).json({ ok: true, attachment, auditEntry });
   });
 
+  // -------------------------------------------------------------------------
+  // Verified Image & Media Uploads (magic-bytes verified, random filenames)
+  // -------------------------------------------------------------------------
+
+  app.post('/api/wiki/media', requireCsrf, (req: Request, res: Response) => {
+    const user = requireEditor(req, res);
+    if (!user) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const pageId = safeString(body.pageId, 120);
+    const filename = safeString(body.filename, 180, 'image.png');
+    if (!pageId || !wikiState.pages.some((p) => p.id === pageId && p.deletedAt === null)) {
+      res.status(404).json({ ok: false, error: 'Целевая статья не найдена.' });
+      return;
+    }
+
+    const bytes = decodeBase64Payload(body.dataBase64);
+    if (!bytes) {
+      res.status(400).json({ ok: false, error: 'Некорректные данные изображения.' });
+      return;
+    }
+
+    const inspection = inspectImageBuffer(bytes, filename, MAX_ARTICLE_IMAGE_BYTES);
+    if (!inspection.allowed || !inspection.extension || inspection.detectedMime === 'unknown') {
+      appendAudit({
+        actor: user.username,
+        role: user.role,
+        action: 'media.upload_blocked',
+        entityType: 'media',
+        entityId: inspection.safeFilename,
+        outcome: 'denied',
+        sourceIp: getClientIp(req),
+        detail: inspection.reason,
+      });
+      safePersistWiki();
+      const statusCode = bytes.length > MAX_ARTICLE_IMAGE_BYTES ? 413 : 415;
+      res.status(statusCode).json({
+        ok: false,
+        error: inspection.reason,
+        inspection,
+      });
+      return;
+    }
+
+    const id = `img_${crypto.randomBytes(12).toString('base64url')}`;
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const storageFile = resolveMediaFile(`${id}.${inspection.extension}`);
+    writeBinaryAtomic(storageFile, bytes);
+
+    const now = new Date().toISOString();
+    const mediaItem: MediaItem = {
+      id,
+      pageId,
+      kind: 'image',
+      originalName: inspection.safeFilename,
+      detectedMime: inspection.detectedMime,
+      extension: inspection.extension,
+      sizeBytes: bytes.length,
+      sha256,
+      uploadedBy: user.username,
+      createdAt: now,
+      url: `/api/media/${id}`,
+    };
+    const attachment: AttachmentItem = {
+      id: `att_${id}`,
+      pageId,
+      originalName: inspection.safeFilename,
+      detectedMime: inspection.detectedMime,
+      sizeBytes: bytes.length,
+      sha256Short: sha256.slice(0, 12),
+      uploadedBy: user.username,
+      createdAt: now,
+      mediaId: id,
+      url: mediaItem.url,
+    };
+    wikiState.media.unshift(mediaItem);
+    wikiState.attachments.unshift(attachment);
+    const auditEntry = appendAudit({
+      actor: user.username,
+      role: user.role,
+      action: 'media.upload',
+      entityType: 'media',
+      entityId: mediaItem.originalName,
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Проверено изображение ${inspection.detectedMime} (${bytes.length} B, sha256=${sha256.slice(0, 12)})`,
+    });
+    safePersistWiki();
+
+    res.status(201).json({
+      ok: true,
+      media: mediaItem,
+      attachment,
+      url: mediaItem.url,
+      inspection,
+      auditEntry,
+    });
+  });
+
+  app.get('/api/media/:id', (req: Request, res: Response) => {
+    const id = req.params.id;
+    if (!MEDIA_ID_RE.test(id)) {
+      res.status(400).json({ ok: false, error: 'Некорректный идентификатор файла.' });
+      return;
+    }
+    const item = wikiState.media.find((m) => m.id === id);
+    if (!item) {
+      res.status(404).json({ ok: false, error: 'Изображение не найдено.' });
+      return;
+    }
+
+    // Logos are public branding assets; article images inherit parent page visibility rules
+    if (item.kind !== 'logo') {
+      const ctx = getSessionContext(req);
+      const viewerRole = ctx.user?.role ?? 'guest';
+      const parentPage = item.pageId
+        ? wikiState.pages.find((p) => p.id === item.pageId && p.deletedAt === null)
+        : undefined;
+      if (!parentPage || !canViewPage(viewerRole, parentPage.visibility, wikiState.guestVisibility)) {
+        res.status(ctx.user ? 403 : 401).json({
+          ok: false,
+          error: 'Нет прав для просмотра этого изображения.',
+        });
+        return;
+      }
+    }
+
+    let filePath: string;
+    try {
+      filePath = resolveMediaFile(`${item.id}.${item.extension}`);
+    } catch {
+      res.status(400).json({ ok: false, error: 'Недопустимый путь к файлу.' });
+      return;
+    }
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: 'Файл изображения отсутствует на диске.' });
+      return;
+    }
+
+    const bytes = fs.readFileSync(filePath);
+    res.setHeader('Content-Type', item.detectedMime);
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader(
+      'Cache-Control',
+      item.kind === 'logo' ? 'public, max-age=3600' : 'private, max-age=3600'
+    );
+    res.end(bytes);
+  });
+
+  app.delete('/api/wiki/media/:id', requireCsrf, (req: Request, res: Response) => {
+    const user = requireEditor(req, res);
+    if (!user) return;
+    const id = req.params.id;
+    if (!MEDIA_ID_RE.test(id)) {
+      res.status(400).json({ ok: false, error: 'Некорректный идентификатор.' });
+      return;
+    }
+    const item = wikiState.media.find((m) => m.id === id);
+    if (!item) {
+      res.status(404).json({ ok: false, error: 'Изображение не найдено.' });
+      return;
+    }
+    if (item.kind === 'logo' && user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Логотип может менять только администратор.' });
+      return;
+    }
+    removeMediaFileQuietly(item);
+    wikiState.media = wikiState.media.filter((m) => m.id !== id);
+    wikiState.attachments = wikiState.attachments.filter((a) => a.mediaId !== id);
+    if (wikiState.branding.logoMediaId === id) {
+      wikiState.branding.logoMediaId = null;
+      wikiState.branding.logoUpdatedAt = new Date().toISOString();
+      wikiState.branding.logoUrl = null;
+    }
+    const auditEntry = appendAudit({
+      actor: user.username,
+      role: user.role,
+      action: 'media.delete',
+      entityType: 'media',
+      entityId: item.originalName,
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Удалено изображение ${item.id}`,
+    });
+    safePersistWiki();
+    res.json({ ok: true, id, auditEntry });
+  });
+
+  const ALLOWED_CLIENT_AUDIT_ACTIONS: Record<string, 'signed_in' | 'editor' | 'admin'> = {
+    'audit.export': 'admin',
+    'audit.verify': 'admin',
+    'audit.read': 'signed_in',
+    'page.transfer.export': 'editor',
+    'page.transfer.blocked_export': 'editor',
+    'page.transfer.blocked_move': 'editor',
+    'page.transfer.blocked_import': 'editor',
+    'page.update_conflict': 'editor',
+    'page.update_denied': 'signed_in',
+    'page.delete_denied': 'signed_in',
+    'page.rollback_denied': 'signed_in',
+    'attachment.upload': 'editor',
+    'attachment.upload_denied': 'signed_in',
+    'edge.probe': 'admin',
+  };
+
   app.post('/api/wiki/audit', requireCsrf, (req: Request, res: Response) => {
     const ctx = requireSignedIn(req, res);
     if (!ctx) return;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const action = safeString(body.action, 80, '');
+    const requiredLevel = ALLOWED_CLIENT_AUDIT_ACTIONS[action];
+    if (!requiredLevel) {
+      res.status(400).json({ ok: false, error: 'Недопустимый тип события аудита.' });
+      return;
+    }
+    if (requiredLevel === 'admin' && ctx.user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Недостаточно прав для записи этого события.' });
+      return;
+    }
+    if (requiredLevel === 'editor' && ctx.user.role !== 'editor' && ctx.user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Недостаточно прав для записи этого события.' });
+      return;
+    }
     const outcome =
       body.outcome === 'ok' || body.outcome === 'denied' || body.outcome === 'conflict' || body.outcome === 'degraded'
         ? body.outcome
@@ -1507,7 +1856,7 @@ async function startServer(): Promise<void> {
     const auditEntry = appendAudit({
       actor: ctx.user.username,
       role: ctx.user.role,
-      action: safeString(body.action, 80, 'client.event'),
+      action,
       entityType: safeString(body.entityType, 60, 'system'),
       entityId: safeString(body.entityId, 160, 'app'),
       outcome,
@@ -1874,6 +2223,347 @@ async function startServer(): Promise<void> {
       updatedCount,
       bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Admin-Only Sections, Branding/Logo & Safe Backup Export
+  // -------------------------------------------------------------------------
+
+  app.post('/api/admin/sections', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+    const title = safeString(body.title, 64, '');
+    const description = safeString(body.description, 200, '');
+    if (!validateSection(slug)) {
+      res.status(400).json({ ok: false, error: 'Код раздела: только латиница [a-z0-9-] (1–48 символов).' });
+      return;
+    }
+    if (title.length < 2) {
+      res.status(400).json({ ok: false, error: 'Название раздела должно быть от 2 символов.' });
+      return;
+    }
+    if (wikiState.sections.some((s) => s.slug === slug)) {
+      res.status(409).json({ ok: false, error: 'Раздел с таким кодом уже существует.' });
+      return;
+    }
+    const section: WikiSection = {
+      slug,
+      title,
+      description,
+      order: wikiState.sections.length,
+    };
+    wikiState.sections.push(section);
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'section.create',
+      entityType: 'section',
+      entityId: slug,
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Создан раздел «${title}» (${slug})`,
+    });
+    safePersistWiki();
+    res.status(201).json({
+      ok: true,
+      section,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.patch('/api/admin/sections/:slug', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const slug = req.params.slug.trim().toLowerCase();
+    const target = wikiState.sections.find((s) => s.slug === slug);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Раздел не найден.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (typeof body.title === 'string') {
+      const nextTitle = safeString(body.title, 64, '');
+      if (nextTitle.length < 2) {
+        res.status(400).json({ ok: false, error: 'Название раздела должно быть от 2 символов.' });
+        return;
+      }
+      target.title = nextTitle;
+    }
+    if (typeof body.description === 'string') {
+      target.description = safeString(body.description, 200, '');
+    }
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'section.update',
+      entityType: 'section',
+      entityId: slug,
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Обновлён раздел «${target.title}»`,
+    });
+    safePersistWiki();
+    res.json({
+      ok: true,
+      section: target,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.post('/api/admin/sections/reorder', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const order = Array.isArray(body.order)
+      ? body.order.filter((s): s is string => typeof s === 'string').map((s) => s.trim().toLowerCase())
+      : [];
+    const bySlug = new Map(wikiState.sections.map((s) => [s.slug, s]));
+    const next: WikiSection[] = [];
+    for (const slug of order) {
+      const found = bySlug.get(slug);
+      if (found) {
+        next.push(found);
+        bySlug.delete(slug);
+      }
+    }
+    for (const leftover of bySlug.values()) {
+      next.push(leftover);
+    }
+    wikiState.sections = next.map((s, idx) => ({ ...s, order: idx }));
+    safePersistWiki();
+    res.json({
+      ok: true,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.delete('/api/admin/sections/:slug', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const slug = req.params.slug.trim().toLowerCase();
+    const target = wikiState.sections.find((s) => s.slug === slug);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'Раздел не найден.' });
+      return;
+    }
+    if (wikiState.sections.length <= 1) {
+      res.status(409).json({ ok: false, error: 'Нельзя удалить единственный оставшийся раздел.' });
+      return;
+    }
+    const rawFallback = typeof req.body?.moveToSection === 'string'
+      ? req.body.moveToSection.trim().toLowerCase()
+      : typeof req.query.moveTo === 'string'
+      ? req.query.moveTo.trim().toLowerCase()
+      : '';
+    const fallback =
+      rawFallback && rawFallback !== slug && wikiState.sections.some((s) => s.slug === rawFallback)
+        ? rawFallback
+        : wikiState.sections.find((s) => s.slug !== slug)!.slug;
+
+    let movedCount = 0;
+    for (const p of wikiState.pages) {
+      if (p.section === slug) {
+        p.section = fallback;
+        movedCount++;
+      }
+    }
+    wikiState.sections = wikiState.sections
+      .filter((s) => s.slug !== slug)
+      .map((s, idx) => ({ ...s, order: idx }));
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'section.delete',
+      entityType: 'section',
+      entityId: slug,
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Удалён раздел ${slug}; перенесено статей в ${fallback}: ${movedCount}`,
+    });
+    safePersistWiki();
+    res.json({
+      ok: true,
+      movedCount,
+      movedTo: fallback,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.patch('/api/admin/branding', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const siteName = safeString(body.siteName, 48, '');
+    if (siteName.length < 2) {
+      res.status(400).json({ ok: false, error: 'Название базы знаний должно быть от 2 до 48 символов.' });
+      return;
+    }
+    wikiState.branding.siteName = siteName;
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'branding.update',
+      entityType: 'settings',
+      entityId: 'branding',
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Название изменено на «${siteName}»`,
+    });
+    safePersistWiki();
+    res.json({
+      ok: true,
+      branding: {
+        ...wikiState.branding,
+        logoUrl: wikiState.branding.logoMediaId ? `/api/media/${wikiState.branding.logoMediaId}` : null,
+      },
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.post('/api/admin/branding/logo', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const filename = safeString(body.filename, 120, 'logo.png');
+    const bytes = decodeBase64Payload(body.dataBase64);
+    if (!bytes) {
+      res.status(400).json({ ok: false, error: 'Некорректные данные логотипа.' });
+      return;
+    }
+    const inspection = inspectImageBuffer(bytes, filename, MAX_LOGO_IMAGE_BYTES);
+    if (!inspection.allowed || !inspection.extension || inspection.detectedMime === 'unknown') {
+      appendAudit({
+        actor: admin.username,
+        role: 'admin',
+        action: 'branding.logo_blocked',
+        entityType: 'media',
+        entityId: inspection.safeFilename,
+        outcome: 'denied',
+        sourceIp: getClientIp(req),
+        detail: inspection.reason,
+      });
+      safePersistWiki();
+      const statusCode = bytes.length > MAX_LOGO_IMAGE_BYTES ? 413 : 415;
+      res.status(statusCode).json({ ok: false, error: inspection.reason, inspection });
+      return;
+    }
+
+    // Remove previous logo file so disk usage stays clean
+    const oldLogoId = wikiState.branding.logoMediaId;
+    if (oldLogoId) {
+      const oldItem = wikiState.media.find((m) => m.id === oldLogoId);
+      if (oldItem) removeMediaFileQuietly(oldItem);
+      wikiState.media = wikiState.media.filter((m) => m.id !== oldLogoId);
+    }
+
+    const id = `logo_${crypto.randomBytes(10).toString('base64url')}`;
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const storageFile = resolveMediaFile(`${id}.${inspection.extension}`);
+    writeBinaryAtomic(storageFile, bytes);
+
+    const now = new Date().toISOString();
+    const logoItem: MediaItem = {
+      id,
+      pageId: null,
+      kind: 'logo',
+      originalName: inspection.safeFilename,
+      detectedMime: inspection.detectedMime,
+      extension: inspection.extension,
+      sizeBytes: bytes.length,
+      sha256,
+      uploadedBy: admin.username,
+      createdAt: now,
+      url: `/api/media/${id}`,
+    };
+    wikiState.media.unshift(logoItem);
+    wikiState.branding.logoMediaId = id;
+    wikiState.branding.logoUpdatedAt = now;
+    wikiState.branding.logoUrl = logoItem.url;
+
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'branding.logo_upload',
+      entityType: 'settings',
+      entityId: 'branding',
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: `Загружен логотип ${inspection.detectedMime} (${bytes.length} B)`,
+    });
+    safePersistWiki();
+    res.status(201).json({
+      ok: true,
+      branding: wikiState.branding,
+      inspection,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.delete('/api/admin/branding/logo', requireCsrf, (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const oldLogoId = wikiState.branding.logoMediaId;
+    if (oldLogoId) {
+      const oldItem = wikiState.media.find((m) => m.id === oldLogoId);
+      if (oldItem) removeMediaFileQuietly(oldItem);
+      wikiState.media = wikiState.media.filter((m) => m.id !== oldLogoId);
+    }
+    wikiState.branding.logoMediaId = null;
+    wikiState.branding.logoUpdatedAt = new Date().toISOString();
+    wikiState.branding.logoUrl = null;
+    appendAudit({
+      actor: admin.username,
+      role: 'admin',
+      action: 'branding.logo_reset',
+      entityType: 'settings',
+      entityId: 'branding',
+      outcome: 'ok',
+      sourceIp: getClientIp(req),
+      detail: 'Логотип сброшен к стандартной иконке',
+    });
+    safePersistWiki();
+    res.json({
+      ok: true,
+      branding: wikiState.branding,
+      bootstrap: buildBootstrapPayload(wikiState, admin, ENV_ADMIN_CONFIGURED),
+    });
+  });
+
+  app.get('/api/admin/backup', (req: Request, res: Response) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    // Never export password hashes or session tokens in JSON backups
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      schemaVersion: wikiState.schemaVersion,
+      branding: wikiState.branding,
+      startPageId: wikiState.startPageId,
+      pageOrder: wikiState.pageOrder,
+      sections: wikiState.sections,
+      pages: wikiState.pages,
+      revisions: wikiState.revisions,
+      attachments: wikiState.attachments,
+      media: wikiState.media,
+      users: wikiState.users.map((u) => ({
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        role: u.role,
+        isActive: u.isActive,
+        mfaEnabled: u.mfaEnabled,
+        authProvider: u.authProvider,
+      })),
+      userFullNames: wikiState.userFullNames,
+      guestVisibility: wikiState.guestVisibility,
+      note: 'Хеши паролей и токены сессий намеренно не включены в экспорт. Для полного переноса сохраняйте каталог data/ (или Docker volume oplot_data).',
+    };
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="oplot-wiki-backup-${stamp}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(JSON.stringify(snapshot, null, 2));
   });
 
   // -------------------------------------------------------------------------

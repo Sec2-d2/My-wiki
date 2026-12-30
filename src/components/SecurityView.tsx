@@ -8,15 +8,18 @@ import {
   type MonitorMetrics,
 } from '../utils/monitorClient';
 import {
+  type BrandingSettings,
   type GuestVisibility,
   type ManagedUser,
   type PageVisibility,
   type SiemFormat,
   type UserRole,
   type WikiPage,
+  type WikiSection,
   consumeRecoveryCode,
   validateTotpCodeFormat,
 } from '../utils/wikiLogic';
+import { BrandingPanel } from './security/BrandingPanel';
 import { CisMatrixSection } from './security/CisMatrixSection';
 import { ContentOrderPanel } from './security/ContentOrderPanel';
 import { EdgeProtectionPanel } from './security/EdgeProtectionPanel';
@@ -25,6 +28,8 @@ import { VisitorsPanel } from './security/VisitorsPanel';
 
 interface SecurityViewProps {
   pages: WikiPage[];
+  sections: WikiSection[];
+  branding: BrandingSettings;
   pageOrder: string[];
   startPageId: string | null;
   users: ManagedUser[];
@@ -49,6 +54,24 @@ interface SecurityViewProps {
   onSetStartPage: (pageId: string) => void;
   onMovePage: (pageId: string, direction: 'up' | 'down') => void;
   onUpdatePageVisibility: (pageId: string, visibility: PageVisibility) => void;
+  onCreateSection: (input: {
+    slug: string;
+    title: string;
+    description?: string;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUpdateSection: (
+    slug: string,
+    patch: { title?: string; description?: string }
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onReorderSections: (order: string[]) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onDeleteSection: (
+    slug: string,
+    moveToSection?: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUpdateSiteName: (siteName: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUploadLogo: (file: File) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onResetLogo: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  onDownloadBackup: () => Promise<{ ok: true } | { ok: false; error: string }>;
   onCreateUser: (input: {
     username: string;
     email: string;
@@ -91,6 +114,8 @@ const INITIAL_RECOVERY_CODES = ['OPLT-4821', 'OPLT-9134', 'OPLT-2765', 'OPLT-650
 
 export function SecurityView({
   pages,
+  sections,
+  branding,
   pageOrder,
   startPageId,
   users,
@@ -115,6 +140,14 @@ export function SecurityView({
   onSetStartPage,
   onMovePage,
   onUpdatePageVisibility,
+  onCreateSection,
+  onUpdateSection,
+  onReorderSections,
+  onDeleteSection,
+  onUpdateSiteName,
+  onUploadLogo,
+  onResetLogo,
+  onDownloadBackup,
   onCreateUser,
   onUpdateUserRole,
   onToggleUserActive,
@@ -271,11 +304,24 @@ export function SecurityView({
 
       <ContentOrderPanel
         pages={pages}
+        sections={sections}
         pageOrder={pageOrder}
         startPageId={startPageId}
         onSetStartPage={onSetStartPage}
         onMovePage={onMovePage}
         onUpdateVisibility={onUpdatePageVisibility}
+        onCreateSection={onCreateSection}
+        onUpdateSection={onUpdateSection}
+        onReorderSections={onReorderSections}
+        onDeleteSection={onDeleteSection}
+      />
+
+      <BrandingPanel
+        branding={branding}
+        onUpdateSiteName={onUpdateSiteName}
+        onUploadLogo={onUploadLogo}
+        onResetLogo={onResetLogo}
+        onDownloadBackup={onDownloadBackup}
       />
 
       {/* Users & Roles */}
@@ -317,10 +363,10 @@ export function SecurityView({
         {adminFeedback ? (
           <div
             role="alert"
-            className={`border-l-2 px-3.5 py-2 text-xs ${
+            className={`rounded-lg border px-3.5 py-2 text-xs ${
               adminFeedback.kind === 'ok'
-                ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                : 'border-amber-500 bg-amber-50 text-amber-950'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                : 'border-amber-300 bg-amber-50 text-amber-950'
             }`}
           >
             {adminFeedback.text}
@@ -470,7 +516,7 @@ export function SecurityView({
               Проверка формата одноразового кода и погашение recovery-кодов.
             </p>
           </div>
-          <div className="border-l-2 border-slate-300 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-700 truncate">
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-700 truncate">
             Base32 (demo): {mfaSecret}
           </div>
           <div className="flex gap-2">
@@ -507,10 +553,10 @@ export function SecurityView({
           </div>
           {mfaFeedback ? (
             <div
-              className={`border-l-2 px-3 py-2 text-xs ${
+              className={`rounded-lg border px-3 py-2 text-xs ${
                 mfaFeedback.kind === 'ok'
-                  ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                  : 'border-red-600 bg-red-50 text-red-900'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                  : 'border-red-300 bg-red-50 text-red-900'
               }`}
             >
               {mfaFeedback.text}
@@ -619,10 +665,10 @@ export function SecurityView({
           {lockoutMsg ? (
             <div
               role="alert"
-              className={`border-l-2 px-3 py-2 text-xs ${
+              className={`rounded-lg border px-3 py-2 text-xs ${
                 lockoutMsg.locked
-                  ? 'border-red-600 bg-red-50 text-red-900'
-                  : 'border-amber-500 bg-amber-50 text-amber-950'
+                  ? 'border-red-300 bg-red-50 text-red-900'
+                  : 'border-amber-300 bg-amber-50 text-amber-950'
               }`}
             >
               {lockoutMsg.text}

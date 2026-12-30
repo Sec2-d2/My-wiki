@@ -10,6 +10,8 @@ export type AuthActionResult =
 interface AuthGateViewProps {
   setupCompleted: boolean;
   guestVisibility: GuestVisibility;
+  siteName?: string;
+  logoUrl?: string | null;
   onBootstrapAdmin: (input: {
     username: string;
     fullName: string;
@@ -22,10 +24,13 @@ interface AuthGateViewProps {
 export function AuthGateView({
   setupCompleted,
   guestVisibility,
+  siteName = 'Oplot Wiki',
+  logoUrl = null,
   onBootstrapAdmin,
   onLogin,
   onContinueAsGuest,
 }: AuthGateViewProps) {
+  const [logoFailed, setLogoFailed] = useState(false);
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
@@ -83,7 +88,23 @@ export function AuthGateView({
   return (
     <div className="oplot-auth-shell flex flex-1 items-center justify-center px-4 py-10">
       <div className="oplot-auth-card w-full max-w-[420px] rounded-xl border p-6 shadow-sm sm:p-7">
-        {/* Callout Banner matching the screenshot */}
+        <div className="mb-5 flex items-center gap-2.5">
+          {logoUrl && !logoFailed ? (
+            <img
+              src={logoUrl}
+              alt={siteName}
+              onError={() => setLogoFailed(true)}
+              className="h-8 w-8 rounded-md object-contain"
+            />
+          ) : (
+            <ShieldCheck className="h-6 w-6 shrink-0 opacity-85" />
+          )}
+          <span className="oplot-display-heading text-lg font-semibold tracking-tight">
+            {siteName}
+          </span>
+        </div>
+
+        {/* Callout Banner */}
         {!setupCompleted ? (
           <div className="oplot-auth-callout mb-6 rounded-lg border px-4 py-3.5 text-[14px] leading-relaxed">
             Первый запуск системы: создайте учётную запись администратора. После этого форма
@@ -93,7 +114,7 @@ export function AuthGateView({
           <div className="oplot-auth-callout mb-6 flex items-start gap-2.5 rounded-lg border px-4 py-3.5 text-[13.5px] leading-relaxed">
             <Lock className="mt-0.5 h-4 w-4 shrink-0 opacity-80" />
             <span>
-              Вход в <strong>Oplot Wiki</strong>. Первичная настройка администратора завершена и
+              Вход в <strong>{siteName}</strong>. Первичная настройка администратора завершена и
               заблокирована.
             </span>
           </div>

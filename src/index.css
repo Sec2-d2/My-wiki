@@ -85,7 +85,8 @@
   text-decoration-color: var(--oplot-accent);
 }
 
-/* Themes */
+/* ── Light Themes ──────────────────────────────────────────────────────────── */
+
 .oplot-root[data-theme='light'] {
   --oplot-bg: #f6f6f3;
   --oplot-surface: #fafaf8;
@@ -98,6 +99,15 @@
 .oplot-root[data-theme='light'] main .bg-white,
 .oplot-root[data-theme='light'] aside .bg-white {
   background-color: var(--oplot-surface);
+}
+
+.oplot-root[data-theme='paper'] {
+  --oplot-bg: #f9fafb;
+  --oplot-surface: #ffffff;
+  --oplot-surface-subtle: #f1f5f9;
+  --oplot-border: #e2e8f0;
+  --oplot-text: #0f172a;
+  --oplot-text-muted: #475569;
 }
 
 .oplot-root[data-theme='sepia'] {
@@ -113,20 +123,41 @@
 .oplot-root[data-theme='sepia'] header .bg-white,
 .oplot-root[data-theme='sepia'] main .bg-white,
 .oplot-root[data-theme='sepia'] aside.bg-white,
-.oplot-root[data-theme='sepia'] aside .bg-white {
+.oplot-root[data-theme='sepia'] aside .bg-white,
+.oplot-root[data-theme='sepia'] [role='dialog'] > div,
+.oplot-root[data-theme='sepia'] [role='dialog'] > form {
   background-color: var(--oplot-surface);
   border-color: var(--oplot-border);
+  color: var(--oplot-text);
 }
 
 .oplot-root[data-theme='sepia'] main .bg-slate-50,
+.oplot-root[data-theme='sepia'] main .bg-slate-50\/70,
+.oplot-root[data-theme='sepia'] main .bg-slate-50\/60,
+.oplot-root[data-theme='sepia'] main .bg-slate-100,
 .oplot-root[data-theme='sepia'] aside .bg-slate-50,
-.oplot-root[data-theme='sepia'] header .bg-slate-100 {
+.oplot-root[data-theme='sepia'] header .bg-slate-100,
+.oplot-root[data-theme='sepia'] input:not([type='checkbox']),
+.oplot-root[data-theme='sepia'] textarea,
+.oplot-root[data-theme='sepia'] select {
   background-color: var(--oplot-surface-subtle);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='sepia'] .border-slate-300,
+.oplot-root[data-theme='sepia'] .border-slate-200,
+.oplot-root[data-theme='sepia'] .border-slate-200\/80,
+.oplot-root[data-theme='sepia'] .border-slate-100,
+.oplot-root[data-theme='sepia'] .divide-slate-200 > :not(:first-child),
+.oplot-root[data-theme='sepia'] .divide-slate-200\/70 > :not(:first-child),
+.oplot-root[data-theme='sepia'] .divide-slate-100 > :not(:first-child) {
   border-color: var(--oplot-border);
 }
 
 .oplot-root[data-theme='sepia'] main .text-slate-900,
-.oplot-root[data-theme='sepia'] header .text-slate-900 {
+.oplot-root[data-theme='sepia'] header .text-slate-900,
+.oplot-root[data-theme='sepia'] [role='dialog'] .text-slate-900 {
   color: var(--oplot-text);
 }
 
@@ -134,6 +165,72 @@
 .oplot-root[data-theme='sepia'] main .text-slate-500,
 .oplot-root[data-theme='sepia'] header .text-slate-600 {
   color: var(--oplot-text-muted);
+}
+
+.oplot-root[data-theme='ocean'] {
+  --oplot-bg: #eef4f8;
+  --oplot-surface: #f8fbfd;
+  --oplot-surface-subtle: #e2ecf3;
+  --oplot-border: #cbdbe6;
+  --oplot-text: #102536;
+  --oplot-text-muted: #466277;
+}
+
+.oplot-root[data-theme='ocean'] header,
+.oplot-root[data-theme='ocean'] header .bg-white,
+.oplot-root[data-theme='ocean'] main .bg-white,
+.oplot-root[data-theme='ocean'] aside .bg-white,
+.oplot-root[data-theme='ocean'] [role='dialog'] > div,
+.oplot-root[data-theme='ocean'] [role='dialog'] > form {
+  background-color: var(--oplot-surface);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='ocean'] main .bg-slate-50,
+.oplot-root[data-theme='ocean'] main .bg-slate-50\/70,
+.oplot-root[data-theme='ocean'] main .bg-slate-50\/60,
+.oplot-root[data-theme='ocean'] main .bg-slate-100,
+.oplot-root[data-theme='ocean'] aside .bg-slate-50,
+.oplot-root[data-theme='ocean'] header .bg-slate-100,
+.oplot-root[data-theme='ocean'] input:not([type='checkbox']),
+.oplot-root[data-theme='ocean'] textarea,
+.oplot-root[data-theme='ocean'] select {
+  background-color: var(--oplot-surface-subtle);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='ocean'] .border-slate-300,
+.oplot-root[data-theme='ocean'] .border-slate-200,
+.oplot-root[data-theme='ocean'] .border-slate-200\/80,
+.oplot-root[data-theme='ocean'] .border-slate-100,
+.oplot-root[data-theme='ocean'] .divide-slate-200 > :not(:first-child),
+.oplot-root[data-theme='ocean'] .divide-slate-200\/70 > :not(:first-child),
+.oplot-root[data-theme='ocean'] .divide-slate-100 > :not(:first-child) {
+  border-color: var(--oplot-border);
+}
+
+.oplot-root[data-theme='ocean'] .text-slate-900,
+.oplot-root[data-theme='ocean'] .text-slate-800 {
+  color: var(--oplot-text);
+}
+
+.oplot-root[data-theme='ocean'] .text-slate-600,
+.oplot-root[data-theme='ocean'] .text-slate-500 {
+  color: var(--oplot-text-muted);
+}
+
+/* ── Dark Themes (Nord & Dark) ─────────────────────────────────────────────── */
+
+.oplot-root[data-theme='nord'] {
+  --oplot-bg: #242933;
+  --oplot-surface: #2e3440;
+  --oplot-surface-subtle: #3b4252;
+  --oplot-border: #434c5e;
+  --oplot-text: #eceff4;
+  --oplot-text-muted: #b8c2d1;
+  color-scheme: dark;
 }
 
 .oplot-root[data-theme='dark'] {
@@ -146,134 +243,139 @@
   color-scheme: dark;
 }
 
-.oplot-root[data-theme='dark'] header,
-.oplot-root[data-theme='dark'] header .bg-white,
-.oplot-root[data-theme='dark'] main .bg-white,
-.oplot-root[data-theme='dark'] aside .bg-white,
-.oplot-root[data-theme='dark'] [role='dialog'] > div,
-.oplot-root[data-theme='dark'] [role='dialog'] > form {
+/* Shared dark surface rules for both 'dark' and 'nord' */
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) header,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) header .bg-white,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) main .bg-white,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) aside .bg-white,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) [role='dialog'] > div,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) [role='dialog'] > form {
   background-color: var(--oplot-surface);
   border-color: var(--oplot-border);
   color: var(--oplot-text);
 }
 
-.oplot-root[data-theme='dark'] main .bg-slate-50,
-.oplot-root[data-theme='dark'] main .bg-slate-50\/70,
-.oplot-root[data-theme='dark'] main .bg-slate-50\/60,
-.oplot-root[data-theme='dark'] main .bg-slate-100,
-.oplot-root[data-theme='dark'] aside .bg-slate-50,
-.oplot-root[data-theme='dark'] header .bg-slate-100,
-.oplot-root[data-theme='dark'] input:not([type='checkbox']),
-.oplot-root[data-theme='dark'] textarea,
-.oplot-root[data-theme='dark'] select {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) main .bg-slate-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) main .bg-slate-50\/70,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) main .bg-slate-50\/60,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) main .bg-slate-100,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) aside .bg-slate-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) aside .bg-slate-100,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) header .bg-slate-100,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) [role='dialog'] .bg-slate-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) [role='dialog'] .bg-slate-100,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) input:not([type='checkbox']),
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) textarea,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) select {
   background-color: var(--oplot-surface-subtle);
   border-color: var(--oplot-border);
   color: var(--oplot-text);
 }
 
-.oplot-root[data-theme='dark'] .border-slate-300,
-.oplot-root[data-theme='dark'] .border-slate-200,
-.oplot-root[data-theme='dark'] .border-slate-200\/80,
-.oplot-root[data-theme='dark'] .border-slate-100,
-.oplot-root[data-theme='dark'] .divide-slate-200 > :not(:first-child),
-.oplot-root[data-theme='dark'] .divide-slate-200\/70 > :not(:first-child),
-.oplot-root[data-theme='dark'] .divide-slate-100 > :not(:first-child),
-.oplot-root[data-theme='dark'] .divide-slate-50 > :not(:first-child),
-.oplot-root[data-theme='dark'] tbody > tr,
-.oplot-root[data-theme='dark'] thead {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .border-slate-300,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .border-slate-200,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .border-slate-200\/80,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .border-slate-100,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .divide-slate-200 > :not(:first-child),
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .divide-slate-200\/70 > :not(:first-child),
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .divide-slate-100 > :not(:first-child),
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .divide-slate-50 > :not(:first-child),
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) tbody > tr,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) thead {
   border-color: var(--oplot-border);
 }
 
-.oplot-root[data-theme='dark'] .text-slate-900,
-.oplot-root[data-theme='dark'] .text-slate-800 {
-  color: #e8eaed;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-900,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-800 {
+  color: var(--oplot-text);
 }
 
-.oplot-root[data-theme='dark'] .text-slate-700,
-.oplot-root[data-theme='dark'] .text-slate-600 {
-  color: #c4c9cf;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-700,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-600 {
+  color: var(--oplot-text-muted);
 }
 
-.oplot-root[data-theme='dark'] .text-slate-500,
-.oplot-root[data-theme='dark'] .text-slate-400 {
-  color: #8f969e;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-500,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-slate-400 {
+  color: #8f9aa8;
 }
 
-.oplot-root[data-theme='dark'] .hover\:bg-slate-50:hover,
-.oplot-root[data-theme='dark'] .hover\:bg-slate-50\/70:hover,
-.oplot-root[data-theme='dark'] .hover\:bg-slate-50\/60:hover,
-.oplot-root[data-theme='dark'] .hover\:bg-slate-100:hover {
-  background-color: #23262b;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .hover\:bg-slate-50:hover,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .hover\:bg-slate-50\/70:hover,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .hover\:bg-slate-50\/60:hover,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .hover\:bg-slate-100:hover {
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
-.oplot-root[data-theme='dark'] .bg-blue-50,
-.oplot-root[data-theme='dark'] .bg-blue-50\/60,
-.oplot-root[data-theme='dark'] .bg-blue-50\/70 {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-blue-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-blue-50\/60,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-blue-50\/70 {
   background-color: rgba(29, 78, 115, 0.24);
   border-color: rgba(114, 169, 212, 0.35);
   color: #d7e7f5;
 }
 
-.oplot-root[data-theme='dark'] .bg-amber-50,
-.oplot-root[data-theme='dark'] .bg-amber-50\/70 {
-  background-color: rgba(146, 64, 14, 0.2);
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-amber-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-amber-50\/70 {
+  background-color: rgba(146, 64, 14, 0.22);
   border-color: rgba(245, 158, 11, 0.35);
   color: #fdecc8;
 }
 
-.oplot-root[data-theme='dark'] .bg-emerald-50 {
-  background-color: rgba(6, 95, 70, 0.22);
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-emerald-50 {
+  background-color: rgba(6, 95, 70, 0.24);
   border-color: rgba(16, 185, 129, 0.35);
   color: #d1fae5;
 }
 
-.oplot-root[data-theme='dark'] .bg-red-50,
-.oplot-root[data-theme='dark'] .bg-red-50\/35 {
-  background-color: rgba(153, 27, 27, 0.22);
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-red-50,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .bg-red-50\/35 {
+  background-color: rgba(153, 27, 27, 0.24);
   border-color: rgba(248, 113, 113, 0.35);
   color: #fee2e2;
 }
 
-.oplot-root[data-theme='dark'] .text-blue-900,
-.oplot-root[data-theme='dark'] .text-blue-800,
-.oplot-root[data-theme='dark'] .text-blue-700 {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-blue-900,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-blue-800,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-blue-700 {
   color: #93c5fd;
 }
 
-.oplot-root[data-theme='dark'] .text-amber-950,
-.oplot-root[data-theme='dark'] .text-amber-900,
-.oplot-root[data-theme='dark'] .text-amber-800 {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-amber-950,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-amber-900,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-amber-800 {
   color: #fde68a;
 }
 
-.oplot-root[data-theme='dark'] .text-emerald-950,
-.oplot-root[data-theme='dark'] .text-emerald-900,
-.oplot-root[data-theme='dark'] .text-emerald-800,
-.oplot-root[data-theme='dark'] .text-emerald-700 {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-emerald-950,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-emerald-900,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-emerald-800,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-emerald-700 {
   color: #86efac;
 }
 
-.oplot-root[data-theme='dark'] .text-red-900,
-.oplot-root[data-theme='dark'] .text-red-800,
-.oplot-root[data-theme='dark'] .text-red-700 {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-red-900,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-red-800,
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .text-red-700 {
   color: #fca5a5;
 }
 
-.oplot-root[data-theme='dark'] .thin-scroll::-webkit-scrollbar-thumb {
-  background: #3a3f46;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .thin-scroll::-webkit-scrollbar-thumb {
+  background: #434c5e;
 }
 
-.oplot-root[data-theme='dark'] .oplot-inline-link {
-  color: #7ab3de;
-  text-decoration-color: rgba(122, 179, 222, 0.35);
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .oplot-inline-link {
+  color: var(--oplot-accent);
+  text-decoration-color: var(--oplot-accent-border);
 }
 
-.oplot-root[data-theme='dark'] .oplot-inline-link:hover {
-  color: #a5cef0;
-  text-decoration-color: #7ab3de;
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .oplot-inline-link:hover {
+  color: var(--oplot-accent-hover);
+  text-decoration-color: var(--oplot-accent);
 }
 
-/* Accents — restrained editorial palette */
+/* ── Accents — restrained editorial palette ────────────────────────────────── */
+
 .oplot-root[data-accent='blue'] {
   --oplot-accent: #1d4e73;
   --oplot-accent-hover: #163d5c;
@@ -306,37 +408,69 @@
   --oplot-accent-text: #6e232c;
 }
 
-/* Dark theme adjustments for accent soft tints */
-.oplot-root[data-theme='dark'][data-accent='blue'] {
+.oplot-root[data-accent='indigo'] {
+  --oplot-accent: #394085;
+  --oplot-accent-hover: #2c3168;
+  --oplot-accent-soft: #eff0f9;
+  --oplot-accent-border: #c5c8e8;
+  --oplot-accent-text: #2c3168;
+}
+
+.oplot-root[data-accent='amber'] {
+  --oplot-accent: #8f4f12;
+  --oplot-accent-hover: #703d0d;
+  --oplot-accent-soft: #f9f1e8;
+  --oplot-accent-border: #e3c9ab;
+  --oplot-accent-text: #703d0d;
+}
+
+/* Dark / Nord accent soft tints */
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='blue'] {
   --oplot-accent: #7ab3de;
   --oplot-accent-hover: #9ac5e6;
-  --oplot-accent-soft: rgba(29, 78, 115, 0.25);
+  --oplot-accent-soft: rgba(29, 78, 115, 0.28);
   --oplot-accent-border: rgba(122, 179, 222, 0.42);
   --oplot-accent-text: #d7e7f5;
 }
 
-.oplot-root[data-theme='dark'][data-accent='emerald'] {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='emerald'] {
   --oplot-accent: #6ec4a8;
   --oplot-accent-hover: #93d6c0;
-  --oplot-accent-soft: rgba(31, 92, 74, 0.28);
+  --oplot-accent-soft: rgba(31, 92, 74, 0.3);
   --oplot-accent-border: rgba(110, 196, 168, 0.4);
   --oplot-accent-text: #d2f1e7;
 }
 
-.oplot-root[data-theme='dark'][data-accent='slate'] {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='slate'] {
   --oplot-accent: #cbd5e1;
   --oplot-accent-hover: #e2e8f0;
-  --oplot-accent-soft: rgba(71, 85, 105, 0.35);
-  --oplot-accent-border: rgba(148, 163, 184, 0.4);
+  --oplot-accent-soft: rgba(100, 116, 139, 0.32);
+  --oplot-accent-border: rgba(148, 163, 184, 0.42);
   --oplot-accent-text: #f1f5f9;
 }
 
-.oplot-root[data-theme='dark'][data-accent='rose'] {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='rose'] {
   --oplot-accent: #e5939c;
   --oplot-accent-hover: #f0b2b9;
-  --oplot-accent-soft: rgba(140, 47, 57, 0.28);
+  --oplot-accent-soft: rgba(140, 47, 57, 0.3);
   --oplot-accent-border: rgba(229, 147, 156, 0.4);
   --oplot-accent-text: #f9dfe2;
+}
+
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='indigo'] {
+  --oplot-accent: #a5b4fc;
+  --oplot-accent-hover: #c7d2fe;
+  --oplot-accent-soft: rgba(57, 64, 133, 0.34);
+  --oplot-accent-border: rgba(165, 180, 252, 0.42);
+  --oplot-accent-text: #e0e7ff;
+}
+
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord'])[data-accent='amber'] {
+  --oplot-accent: #f0b46b;
+  --oplot-accent-hover: #f5cc97;
+  --oplot-accent-soft: rgba(143, 79, 18, 0.3);
+  --oplot-accent-border: rgba(240, 180, 107, 0.42);
+  --oplot-accent-text: #fef3c7;
 }
 
 /* Typography & reading preferences */
@@ -418,6 +552,11 @@
   color: #ffffff;
 }
 
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .oplot-accent-btn {
+  color: #11161d;
+  font-weight: 600;
+}
+
 .oplot-accent-btn:hover {
   background-color: var(--oplot-accent-hover);
 }
@@ -434,6 +573,12 @@
   font-weight: 600;
 }
 
+.oplot-option-active {
+  background-color: var(--oplot-accent-soft);
+  border-color: var(--oplot-accent);
+  color: var(--oplot-accent-text);
+}
+
 .oplot-root header {
   background-color: var(--oplot-surface);
   border-color: var(--oplot-border);
@@ -446,122 +591,58 @@
 }
 
 .oplot-auth-card {
-  background-color: #ffffff;
-  border-color: #e2e8f0;
-  color: #0f172a;
+  background-color: var(--oplot-surface);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
 }
 
 .oplot-auth-callout {
-  background-color: #f0f6fc;
-  border-color: #bfdbfe;
-  color: #1e3a5f;
+  background-color: var(--oplot-accent-soft);
+  border-color: var(--oplot-accent-border);
+  color: var(--oplot-accent-text);
 }
 
 .oplot-auth-label {
-  color: #0f172a;
+  color: var(--oplot-text);
 }
 
 .oplot-auth-input {
-  background-color: #f8fafc;
-  border-color: #cbd5e1;
-  color: #0f172a;
+  background-color: var(--oplot-surface-subtle);
+  border-color: var(--oplot-border);
+  color: var(--oplot-text);
 }
 
 .oplot-auth-input::placeholder {
-  color: #64748b;
+  color: var(--oplot-text-muted);
 }
 
 .oplot-auth-input:focus {
-  border-color: #1d4ed8;
-  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.14);
+  border-color: var(--oplot-accent);
+  box-shadow: 0 0 0 3px var(--oplot-accent-soft);
 }
 
 .oplot-auth-submit {
-  background-color: #1d4e73;
+  background-color: var(--oplot-accent);
+  color: #ffffff;
+}
+
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .oplot-auth-submit {
+  background-color: #1b4f78;
+  color: #ffffff;
 }
 
 .oplot-auth-submit:hover {
-  background-color: #163d5c;
+  background-color: var(--oplot-accent-hover);
 }
 
-.oplot-auth-muted {
-  color: #64748b;
-}
-
-.oplot-auth-link {
-  color: #1d4ed8;
-}
-
-.oplot-root[data-theme='sepia'] .oplot-auth-card {
-  background-color: #fbf6eb;
-  border-color: #d9c9a8;
-  color: #2c2419;
-}
-
-.oplot-root[data-theme='sepia'] .oplot-auth-callout {
-  background-color: #f1e8d6;
-  border-color: #cbb68d;
-  color: #3f3321;
-}
-
-.oplot-root[data-theme='sepia'] .oplot-auth-label {
-  color: #2c2419;
-}
-
-.oplot-root[data-theme='sepia'] .oplot-auth-input {
-  background-color: #f4ecdc;
-  border-color: #c8b693;
-  color: #2c2419;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-shell {
-  background-color: #12161a;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-card {
-  background-color: #181c20;
-  border-color: #2c333a;
-  color: #e6edf3;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-callout {
-  background-color: #131f27;
-  border-color: #2f5168;
-  color: #d8e6f2;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-label {
-  color: #f0f6fc;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-input {
-  background-color: #1f2429;
-  border-color: #464f58;
-  color: #f0f6fc;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-input::placeholder {
-  color: #8b949e;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-input:focus {
-  border-color: #58a6ff;
-  box-shadow: 0 0 0 3px rgba(56, 139, 253, 0.22);
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-submit {
-  background-color: #1b4f78;
-}
-
-.oplot-root[data-theme='dark'] .oplot-auth-submit:hover {
+:is(.oplot-root[data-theme='dark'], .oplot-root[data-theme='nord']) .oplot-auth-submit:hover {
   background-color: #226091;
 }
 
-.oplot-root[data-theme='dark'] .oplot-auth-muted {
-  color: #9ba5b0;
+.oplot-auth-muted {
+  color: var(--oplot-text-muted);
 }
 
-.oplot-root[data-theme='dark'] .oplot-auth-link {
-  color: #6cb6ff;
+.oplot-auth-link {
+  color: var(--oplot-accent);
 }
-

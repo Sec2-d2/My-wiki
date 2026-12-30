@@ -189,3 +189,65 @@ test('sanitizePageDraft validates slug, section, and trims title', () => {
     assert.deepEqual(ok.tags, ['info', 'sec-1']);
   }
 });
+
+test('normalizeServerWikiState preserves custom sections, media, branding, users, and hashes across updates', () => {
+  const saved = createDefaultServerWikiState(seedBundle);
+  saved.sections = [
+    ...saved.sections,
+    { slug: 'incidents', title: 'Инциденты', description: 'Разбор ИБ-событий', order: 10 },
+  ];
+  saved.branding = {
+    siteName: 'Корп Вики',
+    logoMediaId: 'logo_abc123456789',
+    logoUpdatedAt: '2026-12-30T00:00:00.000Z',
+    logoUrl: '/api/media/logo_abc123456789',
+  };
+  saved.media = [
+    {
+      id: 'img_abc123456789',
+      kind: 'image',
+      pageId: 'p-pub',
+      originalName: 'schema.png',
+      detectedMime: 'image/png',
+      extension: 'png',
+      sizeBytes: 128,
+      sha256: 'deadbeef',
+      uploadedBy: 'admin',
+      createdAt: '2026-12-30T00:00:00.000Z',
+      url: '/api/media/img_abc123456789',
+    },
+    {
+      id: 'logo_abc123456789',
+      kind: 'logo',
+      pageId: null,
+      originalName: 'logo.png',
+      detectedMime: 'image/png',
+      extension: 'png',
+      sizeBytes: 256,
+      sha256: 'cafebabe',
+      uploadedBy: 'admin',
+      createdAt: '2026-12-30T00:00:00.000Z',
+      url: '/api/media/logo_abc123456789',
+    },
+  ];
+  saved.passwordHashes = { admin: 'scrypt-v1$salt$hash1', igor: 'scrypt-v1$salt$hash2' };
+
+  const merged = normalizeServerWikiState(saved, seedBundle, false);
+  assert.ok(merged.sections.some((s) => s.slug === 'incidents' && s.title === 'Инциденты'));
+  assert.equal(merged.branding.siteName, 'Корп Вики');
+  assert.equal(merged.branding.logoUrl, '/api/media/logo_abc123456789');
+  assert.equal(merged.media.length, 2);
+  assert.equal(merged.media[0].id, 'img_abc123456789');
+  assert.equal(merged.passwordHashes.admin, 'scrypt-v1$salt$hash1');
+  assert.equal(merged.passwordHashes.igor, 'scrypt-v1$salt$hash2');
+
+  const guestPayload = buildBootstrapPayload(merged, null, false);
+  assert.equal(guestPayload.branding.siteName, 'Корп Вики');
+  assert.equal(guestPayload.branding.logoUrl, '/api/media/logo_abc123456789');
+  assert.equal(guestPayload.media.length, 2);
+  assert.equal(guestPayload.sections.some((s) => s.slug === 'incidents'), false);
+
+  const adminPayload = buildBootstrapPayload(merged, seedUsers[0], false);
+  assert.ok(adminPayload.sections.some((s) => s.slug === 'incidents'));
+});
+

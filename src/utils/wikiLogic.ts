@@ -3,14 +3,15 @@ import {
   GOST_HASH_ALGORITHM_ID,
   streebog512HexSync,
 } from './gostCrypto.ts';
+import { isSafeImageUrl } from './mediaValidation.ts';
 
 export type UserRole = 'reader' | 'editor' | 'admin';
 export type EffectiveViewerRole = UserRole | 'guest';
 export type PageVisibility = 'public' | 'internal' | 'restricted';
 export type GuestVisibility = 'closed' | 'public_only';
 
-export type UiTheme = 'light' | 'sepia' | 'dark';
-export type UiAccent = 'blue' | 'emerald' | 'slate' | 'rose';
+export type UiTheme = 'light' | 'paper' | 'sepia' | 'ocean' | 'nord' | 'dark';
+export type UiAccent = 'blue' | 'emerald' | 'slate' | 'rose' | 'indigo' | 'amber';
 export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 export type UiFontFamily = 'sans' | 'serif' | 'mono';
 export type UiFontSize = 'sm' | 'md' | 'lg';
@@ -45,12 +46,11 @@ export function loadUiPreferences(): UiPreferences {
     const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
     if (!raw) return DEFAULT_UI_PREFS;
     const p = JSON.parse(raw) as Partial<UiPreferences>;
+    const allowedThemes: UiTheme[] = ['light', 'paper', 'sepia', 'ocean', 'nord', 'dark'];
+    const allowedAccents: UiAccent[] = ['blue', 'emerald', 'slate', 'rose', 'indigo', 'amber'];
     return {
-      theme: p.theme === 'dark' || p.theme === 'sepia' ? p.theme : 'light',
-      accent:
-        p.accent === 'emerald' || p.accent === 'slate' || p.accent === 'rose'
-          ? p.accent
-          : 'blue',
+      theme: allowedThemes.includes(p.theme as UiTheme) ? (p.theme as UiTheme) : 'light',
+      accent: allowedAccents.includes(p.accent as UiAccent) ? (p.accent as UiAccent) : 'blue',
       density:
         p.density === 'compact' || p.density === 'spacious' ? p.density : 'comfortable',
       fontFamily: p.fontFamily === 'serif' || p.fontFamily === 'mono' ? p.fontFamily : 'sans',
@@ -180,6 +180,36 @@ export interface AttachmentItem {
   sha256Short: string;
   uploadedBy: string;
   createdAt: string;
+  mediaId?: string;
+  url?: string;
+}
+
+export interface WikiSection {
+  slug: string;
+  title: string;
+  description: string;
+  order: number;
+}
+
+export interface MediaItem {
+  id: string;
+  pageId: string | null;
+  kind: 'image' | 'logo';
+  originalName: string;
+  detectedMime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  extension: 'png' | 'jpg' | 'webp' | 'gif';
+  sizeBytes: number;
+  sha256: string;
+  uploadedBy: string;
+  createdAt: string;
+  url: string;
+}
+
+export interface BrandingSettings {
+  siteName: string;
+  logoMediaId: string | null;
+  logoUpdatedAt: string | null;
+  logoUrl?: string | null;
 }
 
 export interface TocItem {
@@ -199,6 +229,7 @@ export interface InlineToken {
 export type MdBlock =
   | { kind: 'heading'; level: number; id: string; text: string }
   | { kind: 'paragraph'; tokens: InlineToken[] }
+  | { kind: 'image'; alt: string; src: string; caption?: string }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'list'; ordered: boolean; items: InlineToken[][] }
   | {
@@ -293,19 +324,34 @@ function tokenizeInline(line: string, neutralized: string[]): InlineToken[] {
     neutralized.push('<script> тег удалён');
     safeLine = safeLine.replace(scriptRe, '');
   }
+  const styleRe = /<\s*style[^>]*>[\s\S]*?<\s*\/\s*style\s*>/gi;
+  if (styleRe.test(safeLine)) {
+    neutralized.push('<style> тег удалён');
+    safeLine = safeLine.replace(styleRe, '');
+  }
+  const dangerousMetaRe = /<\s*(meta|link|base|form)[^>]*>/gi;
+  if (dangerousMetaRe.test(safeLine)) {
+    neutralized.push('Опасный HTML-тег (meta/link/base/form) удалён');
+    safeLine = safeLine.replace(dangerousMetaRe, '');
+  }
   const eventTagRe = /<\s*(img|svg|iframe|object|embed|body|a)[^>]*\bon[a-z]+\s*=[^>]*>/gi;
   if (eventTagRe.test(safeLine)) {
     neutralized.push('HTML-тег с event-handler (on*) удалён');
     safeLine = safeLine.replace(eventTagRe, '');
+  }
+  const dangerousHrefTagRe = /<\s*a[^>]*href\s*=\s*["']?\s*(javascript:|data:|vbscript:)[^>]*>[\s\S]*?(<\s*\/\s*a\s*>)?/gi;
+  if (dangerousHrefTagRe.test(safeLine)) {
+    neutralized.push('HTML-ссылка с опасной схемой (javascript:/data:) удалена');
+    safeLine = safeLine.replace(dangerousHrefTagRe, '');
   }
   const iframeRe = /<\s*(iframe|object|embed)[^>]*>[\s\S]*?(<\s*\/\s*(iframe|object|embed)\s*>)?/gi;
   if (iframeRe.test(safeLine)) {
     neutralized.push('Небезопасный встраиваемый тег удалён');
     safeLine = safeLine.replace(iframeRe, '');
   }
-  const inlineJsLinkRe = /\[([^\]]+)\]\(\s*(javascript:|data:|vbscript:)[^)]*\)/gi;
+  const inlineJsLinkRe = /!?\[([^\]]*)\]\(\s*(javascript:|data:|vbscript:|file:|\/\/)[^)]*\)/gi;
   if (inlineJsLinkRe.test(safeLine)) {
-    neutralized.push('Опасная схема ссылки (javascript:/data:) заблокирована');
+    neutralized.push('Опасная схема ссылки или изображения заблокирована');
     safeLine = safeLine.replace(inlineJsLinkRe, '$1');
   }
 
@@ -450,6 +496,21 @@ export function parseMarkdownSafe(source: string): ParsedMarkdown {
       continue;
     }
 
+    // Standalone Markdown image: ![alt](url) or ![alt](url "caption")
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^\s)"]+)(?:\s+"([^"]{0,200})")?\)$/);
+    if (imgMatch) {
+      const alt = imgMatch[1].trim() || 'Изображение';
+      const src = imgMatch[2].trim();
+      const caption = imgMatch[3]?.trim();
+      if (isSafeImageUrl(src)) {
+        blocks.push({ kind: 'image', alt, src, caption });
+      } else {
+        neutralizedThreats.push('Изображение с недопустимым URL заблокировано');
+      }
+      i += 1;
+      continue;
+    }
+
     // Standalone paragraph (collect contiguous lines)
     const paraLines: string[] = [];
     while (
@@ -458,6 +519,7 @@ export function parseMarkdownSafe(source: string): ParsedMarkdown {
       !lines[i].trim().startsWith('#') &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('> ') &&
+      !/^!\[[^\]]*\]\([^)]+\)$/.test(lines[i].trim()) &&
       !/^[-*]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {

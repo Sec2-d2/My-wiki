@@ -5,12 +5,15 @@ import {
   ArrowRight,
   CheckCircle2,
   ChevronRight,
+  Home,
+  ImagePlus,
   Link2,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { sortPagesByOrder } from '../utils/edgeSecurity';
-import { GOST_HASH_SHORT_LABEL } from '../utils/gostCrypto';
+import { GOST_HASH_SHORT_LABEL, streebog512HexSync } from '../utils/gostCrypto';
+import { MAX_ARTICLE_IMAGE_BYTES, fileBytesToBase64, inspectImageBuffer } from '../utils/mediaValidation';
 import {
   type AttachmentItem,
   type AuditLogEntry,
@@ -18,12 +21,14 @@ import {
   type EffectiveViewerRole,
   type GuestVisibility,
   type MagicInspectResult,
+  type MediaItem,
   type PageRevision,
   type PageVisibility,
   type SiemFormat,
   type UiPreferences,
   type UserRole,
   type WikiPage,
+  type WikiSection,
   applyOptimisticUpdate,
   buildBreadcrumbs,
   canViewPage,
@@ -46,10 +51,12 @@ type SubTab = 'view' | 'edit' | 'history' | 'attachments' | 'audit';
 
 interface WikiWorkspaceProps {
   pages: WikiPage[];
+  sections: WikiSection[];
   pageOrder: string[];
   startPageId: string | null;
   revisions: PageRevision[];
   attachments: AttachmentItem[];
+  media: MediaItem[];
   auditLogs: AuditLogEntry[];
   contentChanges: ContentChangeEntry[];
   siemFormat: SiemFormat;
@@ -64,10 +71,17 @@ interface WikiWorkspaceProps {
   onUpdatePage: (updated: WikiPage, summary: string, revision: PageRevision) => void;
   onSoftDelete: (page: WikiPage) => void;
   onAddAttachment: (item: AttachmentItem) => void;
+  onUploadMedia: (input: {
+    pageId: string;
+    filename: string;
+    dataBase64: string;
+  }) => Promise<{ ok: true; media: MediaItem } | { ok: false; error: string }>;
+  onDeleteMedia: (mediaId: string) => Promise<void>;
   onRecordAudit: (entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) => void;
   onOpenNewPage: () => void;
   onOpenTransfer: (page: WikiPage) => void;
   onMovePage?: (pageId: string, direction: 'up' | 'down') => void;
+  onSetStartPage?: (pageId: string) => void;
 }
 
 function formatDateRu(iso: string): string {
@@ -85,10 +99,12 @@ function formatDateRu(iso: string): string {
 
 export function WikiWorkspace({
   pages,
+  sections: sectionList,
   pageOrder,
   startPageId,
   revisions,
   attachments,
+  media,
   auditLogs,
   contentChanges,
   siemFormat,
@@ -103,10 +119,13 @@ export function WikiWorkspace({
   onUpdatePage,
   onSoftDelete,
   onAddAttachment,
+  onUploadMedia,
+  onDeleteMedia,
   onRecordAudit,
   onOpenNewPage,
   onOpenTransfer,
   onMovePage,
+  onSetStartPage,
 }: WikiWorkspaceProps) {
   const [subTab, setSubTab] = useState<SubTab>('view');
   const [searchQuery, setSearchQuery] = useState('');
@@ -114,7 +133,7 @@ export function WikiWorkspace({
   const [tagFilter, setTagFilter] = useState('all');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBody, setDraftBody] = useState('');
-  const [draftSection, setDraftSection] = useState('architecture');
+  const [draftSection, setDraftSection] = useState('guides');
   const [draftVisibility, setDraftVisibility] = useState<PageVisibility>('internal');
   const [draftTags, setDraftTags] = useState('');
   const [draftSummary, setDraftSummary] = useState('');
@@ -125,6 +144,7 @@ export function WikiWorkspace({
   const [diffToVer, setDiffToVer] = useState<number>(2);
   const [inspectResult, setInspectResult] = useState<MagicInspectResult | null>(null);
   const [inspectedName, setInspectedName] = useState<string>('');
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const auditRole: UserRole = role === 'guest' ? 'reader' : role;
   const allActivePages = useMemo(
@@ -148,7 +168,11 @@ export function WikiWorkspace({
   const isGuestBlocked = role === 'guest' && guestVisibility === 'closed';
   const canMutate = role !== 'guest' && checkPermission(role, 'page.edit');
 
-  const sections = useMemo(() => Array.from(new Set(activePages.map((p) => p.section))).sort(), [activePages]);
+  const sectionTitleBySlug = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sectionList) map.set(s.slug, s.title);
+    return map;
+  }, [sectionList]);
   const allTags = useMemo(() => Array.from(new Set(activePages.flatMap((p) => p.tags))).sort(), [activePages]);
   const filteredPages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -201,6 +225,13 @@ export function WikiWorkspace({
   const pageAttachments = useMemo(
     () => (activePage ? attachments.filter((a) => a.pageId === activePage.id) : []),
     [attachments, activePage]
+  );
+  const pageMedia = useMemo(
+    () =>
+      activePage
+        ? media.filter((m) => m.kind === 'image' && m.pageId === activePage.id)
+        : [],
+    [media, activePage]
   );
   const diffLines = useMemo(() => {
     const oldRev = pageRevisions.find((r) => r.version === diffFromVer);
@@ -366,28 +397,108 @@ export function WikiWorkspace({
         detail: res.reason,
       });
     } else if (role !== 'guest' && checkPermission(role, 'attachment.upload')) {
+      const hexDigest = streebog512HexSync(
+        Array.from(bytes)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('') + `:${filename}`
+      ).slice(0, 12);
       onAddAttachment({
         id: `att-${Date.now()}`,
         pageId: activePage.id,
         originalName: res.safeFilename,
         detectedMime: res.detectedMime,
         sizeBytes: bytes.length,
-        sha256Short: Math.random().toString(16).slice(2, 14),
+        sha256Short: hexDigest,
         uploadedBy: role,
         createdAt: new Date().toISOString(),
       });
     }
   };
 
-  const handleRealFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVerifiedImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    insertIntoDraft: boolean
+  ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !activePage) return;
     if (role === 'guest' || !checkPermission(role, 'attachment.upload')) {
-      denyMutation('attachment.upload_denied', file.name, 'загрузить вложение');
+      denyMutation('attachment.upload_denied', file.name, 'загрузить изображение');
       return;
     }
-    runSampleMagicCheck(file.name, new Uint8Array(await file.arrayBuffer()), file.name);
-    e.target.value = '';
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const localCheck = inspectImageBuffer(bytes, file.name, MAX_ARTICLE_IMAGE_BYTES);
+    setInspectResult({
+      allowed: localCheck.allowed,
+      detectedMime: localCheck.detectedMime,
+      hexSignature: localCheck.hexSignature,
+      reason: localCheck.reason,
+      safeFilename: localCheck.safeFilename,
+    });
+    setInspectedName(file.name);
+
+    if (!localCheck.allowed) {
+      setBanner({ kind: 'error', text: localCheck.reason });
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      const dataBase64 = fileBytesToBase64(bytes);
+      const res = await onUploadMedia({
+        pageId: activePage.id,
+        filename: file.name,
+        dataBase64,
+      });
+      if (!res.ok) {
+        setInspectResult({
+          allowed: false,
+          detectedMime: 'unknown',
+          hexSignature: localCheck.hexSignature,
+          reason: res.error,
+          safeFilename: localCheck.safeFilename,
+        });
+        setBanner({ kind: 'error', text: res.error });
+        return;
+      }
+      if (insertIntoDraft) {
+        const mdSnippet = `\n\n![${res.media.originalName}](${res.media.url})\n`;
+        setDraftBody((prev) => `${prev.trimEnd()}${mdSnippet}`);
+        setBanner({
+          kind: 'ok',
+          text: `Изображение «${res.media.originalName}» проверено и добавлено в текст статьи.`,
+        });
+      } else {
+        setBanner({
+          kind: 'ok',
+          text: `Изображение «${res.media.originalName}» проверено и загружено.`,
+        });
+      }
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleInsertMediaIntoEditor = (item: MediaItem) => {
+    if (!activePage || !canMutate) return;
+    if (subTab !== 'edit') {
+      setDraftTitle(activePage.title);
+      setDraftBody(`${activePage.bodyMd.trimEnd()}\n\n![${item.originalName}](${item.url})\n`);
+      setDraftSection(activePage.section);
+      setDraftVisibility(activePage.visibility);
+      setDraftTags(activePage.tags.join(', '));
+      setDraftSummary(`Добавлено изображение ${item.originalName}`);
+      setExpectedVersion(activePage.version);
+      setRemoteVersionOffset(0);
+      setSubTab('edit');
+    } else {
+      setDraftBody((prev) => `${prev.trimEnd()}\n\n![${item.originalName}](${item.url})\n`);
+    }
+    setBanner({
+      kind: 'ok',
+      text: `Ссылка на «${item.originalName}» вставлена в редактор — не забудьте сохранить статью.`,
+    });
   };
 
   const handleOpenAudit = () => {
@@ -423,7 +534,7 @@ export function WikiWorkspace({
         searchQuery={searchQuery}
         sectionFilter={sectionFilter}
         tagFilter={tagFilter}
-        sections={sections}
+        sections={sectionList}
         allTags={allTags}
         role={role}
         guestVisibility={guestVisibility}
@@ -452,7 +563,7 @@ export function WikiWorkspace({
         {!redisOnline && role === 'admin' ? (
           <div
             role="status"
-            className="flex items-start gap-2.5 border-l-2 border-amber-500 bg-amber-50 px-4 py-2.5 text-sm text-amber-950"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-950"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <span>
@@ -464,12 +575,12 @@ export function WikiWorkspace({
         {banner ? (
           <div
             role="alert"
-            className={`flex items-start justify-between gap-3 border-l-2 px-4 py-2.5 text-sm ${
+            className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm ${
               banner.kind === 'error'
-                ? 'border-red-600 bg-red-50 text-red-900'
+                ? 'border-red-300 bg-red-50 text-red-900'
                 : banner.kind === 'warn'
-                ? 'border-amber-500 bg-amber-50 text-amber-950'
-                : 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-950'
             }`}
           >
             <div className="flex items-start gap-2">
@@ -511,25 +622,47 @@ export function WikiWorkspace({
           <div className="space-y-2">
             {/* Editorial metadata & sub-navigation bar */}
             <div className="border-b border-slate-200 pb-3">
-              <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                <span>{activePage.section}</span>
-                {breadcrumbs.map((bc, idx) => (
-                  <React.Fragment key={bc.id}>
-                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                  <span className="font-medium text-slate-600">
+                    {sectionTitleBySlug.get(activePage.section) ?? activePage.section}
+                  </span>
+                  {breadcrumbs.map((bc, idx) => (
+                    <React.Fragment key={bc.id}>
+                      <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectPage(bc.id);
+                          setSubTab('view');
+                        }}
+                        className={`hover:text-slate-900 ${
+                          idx === breadcrumbs.length - 1 ? 'font-medium text-slate-800' : ''
+                        }`}
+                      >
+                        {bc.title}
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+
+                {role === 'admin' && onSetStartPage ? (
+                  startPageId === activePage.id ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-emerald-800">
+                      <Home className="h-3 w-3" />
+                      Стартовая статья
+                    </span>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        onSelectPage(bc.id);
-                        setSubTab('view');
-                      }}
-                      className={`hover:text-slate-900 ${
-                        idx === breadcrumbs.length - 1 ? 'font-medium text-slate-800' : ''
-                      }`}
+                      onClick={() => onSetStartPage(activePage.id)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
                     >
-                      {bc.title}
+                      <Home className="h-3 w-3" />
+                      Сделать стартовой
                     </button>
-                  </React.Fragment>
-                ))}
+                  )
+                ) : null}
               </div>
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -564,7 +697,7 @@ export function WikiWorkspace({
                       ? [{ id: 'edit' as SubTab, label: 'Редактор', fn: openEditor }]
                       : []),
                     { id: 'history', label: 'История', fn: handleOpenHistory },
-                    { id: 'attachments', label: 'Вложения', fn: () => setSubTab('attachments') },
+                    { id: 'attachments', label: 'Картинки и файлы', fn: () => setSubTab('attachments') },
                     ...(role === 'admin'
                       ? [{ id: 'audit' as SubTab, label: 'Аудит', fn: handleOpenAudit }]
                       : []),
@@ -594,7 +727,7 @@ export function WikiWorkspace({
               >
                 <article className="oplot-article-body min-w-0 space-y-4">
                   {parsed.neutralizedThreats.length > 0 ? (
-                    <div className="border-l-2 border-slate-400 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
                       <span className="font-semibold text-slate-900">Санитайзер:</span>{' '}
                       {parsed.neutralizedThreats.join('; ')}.
                     </div>
@@ -617,7 +750,7 @@ export function WikiWorkspace({
                         <button
                           type="button"
                           onClick={() => onOpenTransfer(activePage)}
-                          className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-800 hover:bg-slate-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-800 hover:bg-slate-50"
                         >
                           <ArrowLeftRight className="h-3.5 w-3.5 opacity-75" />
                           Перенести
@@ -625,7 +758,7 @@ export function WikiWorkspace({
                         <button
                           type="button"
                           onClick={handleDelete}
-                          className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-red-700 hover:bg-red-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-red-700 hover:bg-red-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Удалить статью
@@ -708,23 +841,34 @@ export function WikiWorkspace({
 
             {subTab === 'edit' && canMutate ? (
               <form onSubmit={handleSaveEdit} className="space-y-4 py-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-slate-300 bg-slate-50 px-4 py-2 text-xs text-slate-700">
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-700">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span>
-                      Версия редактирования: <strong className="font-mono">v{expectedVersion}</strong>
+                      Версия: <strong className="font-mono">v{expectedVersion}</strong>
                     </span>
-                    <span>·</span>
+                    <span className="text-slate-300">·</span>
                     <span>
-                      Текущая: <strong className="font-mono">v{activePage.version + remoteVersionOffset}</strong>
+                      Актуальная: <strong className="font-mono">v{activePage.version + remoteVersionOffset}</strong>
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {uploadingImage ? 'Загрузка…' : 'Вставить картинку'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleVerifiedImageUpload(e, true)}
+                        className="sr-only"
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={() => setRemoteVersionOffset((v) => v + 1)}
-                      className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+                      className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap"
                     >
-                      Симулировать конфликт
+                      Тест конфликта
                     </button>
                     {remoteVersionOffset > 0 ? (
                       <button
@@ -733,7 +877,7 @@ export function WikiWorkspace({
                           setExpectedVersion(activePage.version + remoteVersionOffset);
                           setBanner(null);
                         }}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700"
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700"
                       >
                         Принять актуальную
                       </button>
@@ -745,19 +889,25 @@ export function WikiWorkspace({
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
                     aria-label="Заголовок"
-                    className="rounded border border-slate-300 bg-white px-3 py-2 text-sm md:col-span-2"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm md:col-span-2"
                   />
-                  <input
+                  <select
                     value={draftSection}
                     onChange={(e) => setDraftSection(e.target.value)}
                     aria-label="Раздел"
-                    className="rounded border border-slate-300 bg-white px-3 py-2 font-mono text-sm"
-                  />
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {sectionList.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {s.title}
+                      </option>
+                    ))}
+                  </select>
                   <select
                     value={draftVisibility}
                     onChange={(e) => setDraftVisibility(e.target.value as PageVisibility)}
                     aria-label="Видимость"
-                    className="rounded border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
                     <option value="public">Публичная</option>
                     <option value="internal">Внутренняя</option>
@@ -770,9 +920,9 @@ export function WikiWorkspace({
                     value={draftBody}
                     onChange={(e) => setDraftBody(e.target.value)}
                     aria-label="Текст Markdown"
-                    className="w-full rounded border border-slate-300 bg-white p-3 font-mono text-[13px] leading-relaxed"
+                    className="w-full rounded-lg border border-slate-300 bg-white p-3 font-mono text-[13px] leading-relaxed"
                   />
-                  <div className="thin-scroll h-[340px] overflow-y-auto rounded border border-slate-200 bg-white p-4">
+                  <div className="thin-scroll h-[340px] overflow-y-auto rounded-lg border border-slate-200 bg-white p-4">
                     <SafeMarkdownView
                       blocks={draftPreview.blocks}
                       existingSlugs={existingSlugs}
@@ -788,27 +938,27 @@ export function WikiWorkspace({
                     onChange={(e) => setDraftTags(e.target.value)}
                     placeholder="Теги через запятую"
                     aria-label="Теги"
-                    className="rounded border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                   />
                   <input
                     value={draftSummary}
                     onChange={(e) => setDraftSummary(e.target.value)}
                     placeholder="Комментарий к правке"
                     aria-label="Комментарий к ревизии"
-                    className="rounded border border-slate-300 bg-white px-3 py-2 text-xs"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
                   />
                 </div>
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                   <button
                     type="button"
                     onClick={() => setSubTab('view')}
-                    className="rounded border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700"
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700"
                   >
                     Отмена
                   </button>
                   <button
                     type="submit"
-                    className="oplot-accent-btn rounded px-4 py-2 text-xs font-medium"
+                    className="oplot-accent-btn rounded-lg px-4 py-2 text-xs font-medium"
                   >
                     Сохранить версию
                   </button>
@@ -832,21 +982,24 @@ export function WikiWorkspace({
             ) : null}
 
             {subTab === 'attachments' ? (
-              <div className="py-4">
-                <AttachmentsTab
-                  attachments={pageAttachments}
-                  inspectResult={inspectResult}
-                  inspectedName={inspectedName}
-                  onRealFileUpload={handleRealFileUpload}
-                  onRunSample={runSampleMagicCheck}
-                />
-              </div>
+              <AttachmentsTab
+                attachments={pageAttachments}
+                mediaItems={pageMedia}
+                canMutate={canMutate}
+                uploadingImage={uploadingImage}
+                inspectResult={inspectResult}
+                inspectedName={inspectedName}
+                onImageUpload={(e) => void handleVerifiedImageUpload(e, false)}
+                onInsertImageMarkdown={handleInsertMediaIntoEditor}
+                onDeleteMedia={(id) => void onDeleteMedia(id)}
+                onRunSample={runSampleMagicCheck}
+              />
             ) : null}
 
             {subTab === 'audit' ? (
               <div className="py-5">
                 {role === 'guest' || !checkPermission(role, 'audit.read') ? (
-                  <div className="border-l-2 border-red-600 bg-red-50 p-4 text-sm text-red-900">
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
                     Доступ к журналу аудита разрешён только администратору.
                   </div>
                 ) : (

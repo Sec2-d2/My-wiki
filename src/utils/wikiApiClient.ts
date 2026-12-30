@@ -2,15 +2,19 @@ import type { BootstrapPayload } from './wikiPersistence';
 import type {
   AttachmentItem,
   AuditLogEntry,
+  BrandingSettings,
   ContentChangeEntry,
   GuestVisibility,
   ManagedUser,
+  MediaItem,
   PageRevision,
   PageVisibility,
   SiemFormat,
   UserRole,
   WikiPage,
+  WikiSection,
 } from './wikiLogic';
+import type { ImageInspectResult } from './mediaValidation';
 
 // Session Bearer token lives ONLY in JS memory (never localStorage/sessionStorage).
 // Direct browser visits also stay authenticated across reloads via HttpOnly server cookie.
@@ -138,6 +142,7 @@ export async function apiUpdatePage(
   payload: {
     expectedVersion: number;
     title: string;
+    section?: string;
     bodyMd: string;
     visibility: PageVisibility;
     tags: string[];
@@ -289,4 +294,115 @@ export async function apiImportLocalPagesBulk(pages: WikiPage[]) {
     updatedCount: number;
     bootstrap: BootstrapPayload;
   }>('/api/admin/import-pages', { method: 'POST', body: { pages } });
+}
+
+export async function apiUploadMedia(input: {
+  pageId: string;
+  filename: string;
+  dataBase64: string;
+}) {
+  return apiJson<{
+    ok: true;
+    media: MediaItem;
+    attachment: AttachmentItem;
+    url: string;
+    inspection: ImageInspectResult;
+    auditEntry: AuditLogEntry;
+  }>('/api/wiki/media', { method: 'POST', body: input });
+}
+
+export async function apiDeleteMedia(mediaId: string) {
+  return apiJson<{ ok: true; id: string; auditEntry: AuditLogEntry }>(
+    `/api/wiki/media/${encodeURIComponent(mediaId)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function apiCreateSection(input: {
+  slug: string;
+  title: string;
+  description?: string;
+}) {
+  return apiJson<{ ok: true; section: WikiSection; bootstrap: BootstrapPayload }>(
+    '/api/admin/sections',
+    { method: 'POST', body: input }
+  );
+}
+
+export async function apiUpdateSection(
+  slug: string,
+  patch: { title?: string; description?: string }
+) {
+  return apiJson<{ ok: true; section: WikiSection; bootstrap: BootstrapPayload }>(
+    `/api/admin/sections/${encodeURIComponent(slug)}`,
+    { method: 'PATCH', body: patch }
+  );
+}
+
+export async function apiReorderSections(order: string[]) {
+  return apiJson<{ ok: true; bootstrap: BootstrapPayload }>('/api/admin/sections/reorder', {
+    method: 'POST',
+    body: { order },
+  });
+}
+
+export async function apiDeleteSection(slug: string, moveToSection?: string) {
+  return apiJson<{
+    ok: true;
+    movedCount: number;
+    movedTo: string;
+    bootstrap: BootstrapPayload;
+  }>(`/api/admin/sections/${encodeURIComponent(slug)}`, {
+    method: 'DELETE',
+    body: moveToSection ? { moveToSection } : {},
+  });
+}
+
+export async function apiUpdateBranding(siteName: string) {
+  return apiJson<{ ok: true; branding: BrandingSettings; bootstrap: BootstrapPayload }>(
+    '/api/admin/branding',
+    { method: 'PATCH', body: { siteName } }
+  );
+}
+
+export async function apiUploadLogo(input: { filename: string; dataBase64: string }) {
+  return apiJson<{
+    ok: true;
+    branding: BrandingSettings;
+    inspection: ImageInspectResult;
+    bootstrap: BootstrapPayload;
+  }>('/api/admin/branding/logo', { method: 'POST', body: input });
+}
+
+export async function apiResetLogo() {
+  return apiJson<{ ok: true; branding: BrandingSettings; bootstrap: BootstrapPayload }>(
+    '/api/admin/branding/logo',
+    { method: 'DELETE' }
+  );
+}
+
+export async function apiDownloadBackup(): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await fetch('/api/admin/backup', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Не удалось скачать резервную копию (HTTP ${res.status}).` };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `oplot-wiki-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Ошибка сети при скачивании резервной копии.' };
+  }
 }
